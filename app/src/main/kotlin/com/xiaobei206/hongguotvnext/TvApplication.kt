@@ -10,6 +10,7 @@ import com.xiaobei206.hongguotvnext.model.SdkCatalog
 import com.xiaobei206.hongguotvnext.model.SdkDiagnostics
 import com.xiaobei206.hongguotvnext.model.debugLogger
 import com.xiaobei206.hongguotvnext.playback.ExoVideo
+import com.xiaobei206.hongguotvnext.playback.PlaybackMediaCache
 import com.xiaobei206.hongguotvnext.playback.StreamRegistry
 import dev.openhongguo.ClientOptions
 import dev.openhongguo.OpenhongguoClient
@@ -42,7 +43,8 @@ class TvApplication : Application() {
             .setReadTimeoutMs(20_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("hongguoTV-next/${BuildConfig.VERSION_NAME} AndroidTV")
-        val streams = StreamRegistry(http)
+        val mediaCache = PlaybackMediaCache(this)
+        val streams = StreamRegistry(http, mediaCache)
         video = ExoVideo(this, streams, http)
         covers = CoverStore(File(cacheDir, "covers"))
         appScope = MainScope()
@@ -60,6 +62,7 @@ class TvApplication : Application() {
                 ),
             )
             model = AppModel(SdkCatalog(client), filesDir, cacheDir, appScope, video, streams).also {
+                streams.configure(it.playbackLab.config)
                 it.artwork = covers::jpeg
             }
             handoffServer = TvHandoffServer(this).also { it.start() }
