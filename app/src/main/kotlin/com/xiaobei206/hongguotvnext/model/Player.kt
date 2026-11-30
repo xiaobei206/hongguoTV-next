@@ -11,9 +11,11 @@ import dev.openhongguo.Playback
 import dev.openhongguo.PlaybackResult
 import dev.openhongguo.Stream
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -77,6 +79,12 @@ interface Video {
 /** Streams makes an episode's file on the CDN playable, decrypting it with its key, and returns its URI. */
 fun interface Streams {
     fun register(sources: List<String>, key: ByteArray?): String
+    fun configure(config: PlaybackLabConfig) {}
+    fun prepare(uri: String) {}
+    fun shouldPrefetchMediaBody(): Boolean = false
+    fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long = 0L
+    fun releaseMemory(uri: String) {}
+    fun stats(): PlaybackLabStats = PlaybackLabStats()
 }
 
 sealed interface PlayerState {
@@ -199,6 +207,14 @@ class Player internal constructor(
     private var pending = false // waits for the series to load
     private var episodeID = "" // the episode the video plays
     private val futures = HashMap<String, Future>()
+    private var prefetchJob: Job? = null
+    private var activeStreamUri: String? = null
+    var prewarmStatus by mutableStateOf("待命")
+        private set
+    var prewarmEpisodes by mutableStateOf(emptyList<Int>())
+        private set
+    private data class PrefetchedStream(val result: PlaybackResult, val quality: Int?, val uri: String)
+    private val prefetchedStreams = LinkedHashMap<String, PrefetchedStream>()
     private var sleepJob: Job? = null
     private var ticker: Job? = null
     private var danmakuFor = "" // the episode whose comments are here, or on their way
@@ -211,6 +227,7 @@ class Player internal constructor(
     }
 
     init {
+        streams.configure(app.playbackLab.config)
         video.listener = object : VideoListener {
             override fun statusChanged() = timeControlChanged()
             override fun ended() = this@Player.ended()
@@ -231,6 +248,8 @@ class Player internal constructor(
      * `paused`, it shows the episode there without playing it.
      */
     fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false) {
+        prefetchJob?.cancel()
+        prefetchJob = null
         gen++
         if (seriesID != this.seriesID || n != number) decoderFallbackTried = false
         if (seriesID != this.seriesID) wide = false // another series may be shot the other way
@@ -342,8 +361,13 @@ class Player internal constructor(
         }
         val sources = mutableListOf(s.url.trim())
         if (s.backupUrl.isNotBlank() && s.backupUrl != s.url) sources += s.backupUrl.trim()
-        val uri = streams.register(sources, key)
-        debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null}" }
+        val oldWarm = prefetchedStreams.remove(ep.id)
+        val warmed = oldWarm?.takeIf { it.result === r && it.quality == preferredQuality }
+        if (oldWarm != null && warmed == null) streams.releaseMemory(oldWarm.uri)
+        val uri = warmed?.uri ?: streams.register(sources, key)
+        activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
+        activeStreamUri = uri
+        debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${warmed != null}" }
         qualities = playable(pb.streams).map(::lines).toSortedSet().sortedDescending()
         quality = lines(s)
         selectedCodec = s.codec
@@ -608,7 +632,6 @@ class Player internal constructor(
         val status = video.status
         paused = status == TimeControl.PAUSED
         if (away && status != TimeControl.PAUSED) {
-            // Played from the notification or a headset: the viewer has it in hand from there.
             away = false
             playOnReturn = false
         }
@@ -616,12 +639,28 @@ class Player internal constructor(
         if (episodeID.isEmpty()) return
         val sp = page ?: return
         when (status) {
-            TimeControl.PLAYING -> if (state != PlayerState.Playing) {
-                state = PlayerState.Playing
-                prefetch(sp)
+            TimeControl.PLAYING -> {
+                val resume = prewarmStatus == "播放已暂停，等待恢复" || prewarmStatus == "当前播放缓冲，预热暂缓"
+                val transitioned = state != PlayerState.Playing
+                if (transitioned) state = PlayerState.Playing
+                if (transitioned || resume) prefetch(sp)
             }
-            TimeControl.WAITING -> if (state == PlayerState.Playing) state = PlayerState.Buffering
-            TimeControl.PAUSED -> progress()
+            TimeControl.WAITING -> if (state == PlayerState.Playing) {
+                state = PlayerState.Buffering
+                if (prefetchJob?.isActive == true) {
+                    prefetchJob?.cancel()
+                    prefetchJob = null
+                    prewarmStatus = "当前播放缓冲，预热暂缓"
+                }
+            }
+            TimeControl.PAUSED -> {
+                progress()
+                if (prefetchJob?.isActive == true) {
+                    prefetchJob?.cancel()
+                    prefetchJob = null
+                    prewarmStatus = "播放已暂停，等待恢复"
+                }
+            }
         }
     }
 
@@ -662,15 +701,149 @@ class Player internal constructor(
         futures.remove(episodeID)
     }
 
-    /** Resolves the next episode while this one plays. */
-    private fun prefetch(sp: SeriesPage) {
-        val next = sp.episode(number + 1)
-        if (next != null && next.playable) {
-            resolve(next)
+    fun refreshPrewarmSettings() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prewarmEpisodes = emptyList()
+        streams.configure(app.playbackLab.config)
+        val sp = page
+        if (!app.playbackLab.config.prewarmEnabled) {
+            prewarmStatus = "自动预热已关闭"
+        } else if (sp != null && state == PlayerState.Playing && !paused && isPresented) {
+            prefetch(sp)
         } else {
-            sp.nextSeason()?.let { app.seriesPage(it.seriesId) } // its episodes, ready to go on
+            prewarmStatus = "设置已保存，等待播放稳定"
         }
     }
+
+    private fun prefetch(sp: SeriesPage) {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        prewarmEpisodes = emptyList()
+        val config = app.playbackLab.config.normalized()
+        streams.configure(config)
+        if (!config.prewarmEnabled) {
+            prewarmStatus = "自动预热已关闭"
+            return
+        }
+        val currentNumber = number
+        val currentGen = gen
+        prewarmStatus = "正在准备后续集播放资源"
+        prefetchJob = app.scope.launch {
+            val prepared = mutableListOf<Pair<Int, PrefetchedStream>>()
+            try {
+                for (offset in 1..config.resourceDepth) {
+                    if (!prewarmStillValid(sp, currentNumber, currentGen)) break
+                    val nextNumber = currentNumber + offset
+                    val next = sp.episode(nextNumber) ?: break
+                    if (!next.playable) continue
+                    prewarmStatus = "正在准备第 " + nextNumber + " 集的播放资源"
+                    val result = try {
+                        resolve(next).result.await().getOrThrow()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        debugLog { "prewarm resolve failed: " + e.javaClass.simpleName }
+                        continue
+                    }
+                    if (!prewarmStillValid(sp, currentNumber, currentGen) || expired(result.playback)) break
+                    val existing = prefetchedStreams[next.id]
+                    val warm = if (existing != null && existing.result === result && existing.quality == preferredQuality) {
+                        existing
+                    } else {
+                        existing?.let { streams.releaseMemory(it.uri) }
+                        val playback = result.playback
+                        val stream = pickStream(playback.streams, preferredQuality) ?: continue
+                        if (stream.hls || stream.dash || playback.audioUrl.isNotEmpty()) continue
+                        var key: ByteArray? = null
+                        if (playback.protected || stream.protected) {
+                            val contentKey = result.contentKey ?: continue
+                            key = hexBytes(contentKey.key)
+                            if (key.size != 16) continue
+                        }
+                        val sources = mutableListOf(stream.url.trim())
+                        if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
+                        val uri = streams.register(sources, key)
+                        try {
+                            runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
+                        } catch (e: CancellationException) {
+                            streams.releaseMemory(uri)
+                            throw e
+                        } catch (e: Exception) {
+                            streams.releaseMemory(uri)
+                            debugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
+                            continue
+                        }
+                        PrefetchedStream(result, preferredQuality, uri)
+                    }
+                    prefetchedStreams[next.id] = warm
+                    prepared += nextNumber to warm
+                    prewarmEpisodes = prepared.map { it.first }
+                    prewarmStatus = "已准备第 " + nextNumber + " 集的链接、文件信息和 CENC 布局"
+                    while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
+                        val oldestId = prefetchedStreams.keys.first()
+                        val stale = prefetchedStreams.remove(oldestId)
+                        if (stale != null && stale.uri != activeStreamUri) streams.releaseMemory(stale.uri)
+                    }
+                }
+                if (!prewarmStillValid(sp, currentNumber, currentGen)) return@launch
+                if (prepared.isEmpty()) {
+                    prewarmStatus = "没有可预热的后续集"
+                    return@launch
+                }
+                val shouldFetchBody = config.mediaPrefetchEnabled && streams.shouldPrefetchMediaBody()
+                if (shouldFetchBody && config.prefetchTimingId == "near_end") {
+                    prewarmStatus = "播放资源已准备，等待结束前 " + config.leadSeconds + " 秒预取正文"
+                    while (prewarmStillValid(sp, currentNumber, currentGen) &&
+                        !config.shouldStartBodyPrefetch(video.position, video.duration, video.speed)
+                    ) delay(500L)
+                    if (!prewarmStillValid(sp, currentNumber, currentGen)) return@launch
+                }
+                if (shouldFetchBody) {
+                    for ((index, item) in prepared.withIndex()) {
+                        if (!prewarmStillValid(sp, currentNumber, currentGen)) break
+                        val stats = streams.stats()
+                        val free = (stats.memoryEffectiveBudgetBytes - stats.memoryAllocatedBytes).coerceAtLeast(0L)
+                        val stillToPrepare = prepared.size - index
+                        val perEpisodeBudget = if (stillToPrepare > 0) free / stillToPrepare else free
+                        if (perEpisodeBudget <= 0L) {
+                            prewarmStatus = "RAM 预算已用满，优先保留下一集"
+                            break
+                        }
+                        prewarmStatus = "正在把第 " + item.first + " 集正文预取到 RAM"
+                        try {
+                            val retained = runInterruptible(Dispatchers.IO) {
+                                streams.prefetchMedia(item.second.uri, perEpisodeBudget, priority = (prepared.size - index + 2).coerceAtLeast(1))
+                            }
+                            debugLog { "prewarm retained bytes=" + retained + "; flash cache disabled" }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            debugLog { "prewarm body failed: " + e.javaClass.simpleName }
+                        }
+                    }
+                }
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber) {
+                    val stats = streams.stats()
+                    prewarmStatus = when {
+                        !shouldFetchBody -> "已准备 " + prepared.size + " 集播放资源；视频正文不主动预取"
+                        stats.memoryCachedBytes > 0L -> "已准备 " + prepared.size + " 集；RAM 正文已缓存 " + (stats.memoryCachedBytes / (1024L * 1024L)) + " MiB"
+                        else -> "已准备 " + prepared.size + " 集资源；当前内存预算未允许保留正文"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (gen == currentGen && seriesID == sp.id && number == currentNumber) prewarmStatus = "预热暂时失败，播放会按需读取"
+                debugLog { "prewarm failure: " + e.javaClass.simpleName + ": " + e.message }
+            }
+        }
+    }
+
+    private fun prewarmStillValid(sp: SeriesPage, currentNumber: Int, currentGen: Int): Boolean =
+        gen == currentGen && seriesID == sp.id && number == currentNumber &&
+            state == PlayerState.Playing && !paused && isPresented &&
+            app.playbackLab.config.prewarmEnabled
 
     private fun progress() {
         if (episodeID.isEmpty() || !video.hasItem) return
