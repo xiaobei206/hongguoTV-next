@@ -175,7 +175,7 @@ private enum class TvTab(val title: String) {
     SETTINGS("设置"),
 }
 
-private enum class TvScreen { BROWSE, DETAIL, PLAYER, DEVICE, DIAGNOSTICS, SETTINGS, CALIBRATE_INTERFACE, CALIBRATE_VIDEO }
+private enum class TvScreen { BROWSE, DETAIL, PLAYER, DEVICE, DIAGNOSTICS, SETTINGS, PLAYBACK_LAB, CALIBRATE_INTERFACE, CALIBRATE_VIDEO }
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class MainActivity : ComponentActivity() {
@@ -232,6 +232,7 @@ class MainActivity : ComponentActivity() {
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                             val fixedScreen = screen == TvScreen.PLAYER ||
                                 screen == TvScreen.SETTINGS ||
+                                screen == TvScreen.PLAYBACK_LAB ||
                                 screen == TvScreen.CALIBRATE_INTERFACE ||
                                 screen == TvScreen.CALIBRATE_VIDEO
                             if (fixedScreen || size.width <= 0f || size.height <= 0f) {
@@ -316,8 +317,12 @@ class MainActivity : ComponentActivity() {
                         onCalibrationChange = ::updateDisplayCalibration,
                         onOpenInterfaceCalibration = { screen = TvScreen.CALIBRATE_INTERFACE },
                         onOpenVideoCalibration = { screen = TvScreen.CALIBRATE_VIDEO },
+                        onOpenPlaybackLab = { screen = TvScreen.PLAYBACK_LAB },
                         onBack = { screen = TvScreen.BROWSE }
                     )
+                    TvScreen.PLAYBACK_LAB -> if (model != null) {
+                        TvPlaybackLabScreen(model) { screen = TvScreen.SETTINGS }
+                    } else StartupProblem(tvApp.startupError)
                     TvScreen.CALIBRATE_INTERFACE -> DisplayCalibrationScreen(
                         target = CalibrationTarget.INTERFACE,
                         calibration = displayCalibration,
@@ -355,7 +360,7 @@ class MainActivity : ComponentActivity() {
                 model?.player?.leave()
                 screen = playerReturnScreen
             }
-            TvScreen.CALIBRATE_INTERFACE, TvScreen.CALIBRATE_VIDEO ->
+            TvScreen.CALIBRATE_INTERFACE, TvScreen.CALIBRATE_VIDEO, TvScreen.PLAYBACK_LAB ->
                 screen = TvScreen.SETTINGS
             TvScreen.DETAIL, TvScreen.DEVICE, TvScreen.DIAGNOSTICS, TvScreen.SETTINGS ->
                 screen = TvScreen.BROWSE
@@ -1590,6 +1595,7 @@ private fun SettingsScreen(
     onCalibrationChange: (DisplayCalibration) -> Unit,
     onOpenInterfaceCalibration: () -> Unit,
     onOpenVideoCalibration: () -> Unit,
+    onOpenPlaybackLab: () -> Unit,
     onBack: () -> Unit
 ) {
     Column(
@@ -1618,6 +1624,11 @@ private fun SettingsScreen(
             onEnabledChange = onHandoffEnabledChange
         )
 
+        SettingsActionRow(
+            title = "播放实验室",
+            description = "调整预热、RAM 正文缓存和切集加速；所有方案均不写视频闪存",
+            onClick = onOpenPlaybackLab
+        )
         SettingsActionRow(
             title = "界面尺寸与边界",
             description = "先等比例缩放，再分别扩展上、下、左、右边界",
