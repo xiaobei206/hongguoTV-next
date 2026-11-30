@@ -32,10 +32,11 @@ class AppModel(
     val cacheDir: File,
     val scope: CoroutineScope,
     video: Video,
-    streams: Streams,
+    private val streams: Streams,
 ) {
     val history = History(dataDir)
     val favorites = Favorites(dataDir)
+    val playbackLab = PlaybackLabStore(dataDir)
 
     /** The cover's JPEG, when the app has it, for what the lock screen shows. */
     var artwork: (String) -> ByteArray? = { null }
@@ -106,6 +107,14 @@ class AppModel(
         favorites.flush()
         sessions.flush()
     }
+
+    fun updatePlaybackLabConfig(next: PlaybackLabConfig) {
+        playbackLab.update(next)
+        streams.configure(playbackLab.config)
+        player.refreshPrewarmSettings()
+    }
+
+    fun playbackLabStats(): PlaybackLabStats = streams.stats()
 
     // MARK: - The session
 
