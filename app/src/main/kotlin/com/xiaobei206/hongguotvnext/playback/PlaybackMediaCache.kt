@@ -2,6 +2,7 @@
 
 package com.xiaobei206.hongguotvnext.playback
 
+import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
@@ -172,9 +173,19 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val usedHeap = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
         val cacheHeap = allocatedBytes.coerceAtMost(usedHeap)
         val otherHeap = (usedHeap - cacheHeap).coerceAtLeast(0L)
-        val reserve = maxOf(64L * MIB, maxHeap / 4L)
-        val available = (maxHeap - otherHeap - reserve).coerceAtLeast(0L)
-        return minOf(target, available)
+        val heapReserve = maxOf(64L * MIB, maxHeap / 4L)
+        val heapAvailable = (maxHeap - otherHeap - heapReserve).coerceAtLeast(0L)
+        // Also respect physical RAM reported by Android, not only this process's Java heap.
+        // This matters on TVs where the home screen and system services already occupy memory.
+        val physicalAvailable = runCatching {
+            val manager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return@runCatching heapAvailable
+            val info = ActivityManager.MemoryInfo()
+            manager.getMemoryInfo(info)
+            val physicalReserve = maxOf(96L * MIB, info.totalMem / 10L)
+            (info.availMem - physicalReserve).coerceAtLeast(0L)
+        }.getOrDefault(heapAvailable)
+        return minOf(target, heapAvailable, physicalAvailable)
     }
 
     private fun trimMemoryLocked(targetAllocatedBytes: Long) {
