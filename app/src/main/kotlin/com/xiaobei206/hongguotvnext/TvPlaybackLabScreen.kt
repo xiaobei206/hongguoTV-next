@@ -112,7 +112,7 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
                 }
             }
         }
-        LabSectionTitle("RAM 缓存管理", "自动模式按可用堆内存动态收缩；手动上限不会在启动时一次性分配")
+        LabSectionTitle("RAM 缓存管理", "自动模式按应用堆与系统可用 RAM 动态收缩；手动上限不会在启动时一次性分配")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOf(RamCacheMode.AUTO, RamCacheMode.MANUAL, RamCacheMode.OFF).forEach { mode ->
                 LabChoiceCard(mode.title, mode.summary, draft.ramModeId == mode.id, Modifier.weight(1f)) {
