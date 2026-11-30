@@ -2,7 +2,7 @@
 
 - **仓库：** https://github.com/xiaobei206/hongguoTV-next
 - **主分支：** `main`
-- **版本：** `0.1.33`（启动页从原 256×256 图标去黑底，不缩放/裁切；待 CI 与模拟器/电视实机复验）
+- **版本：** `0.1.34`（启动页从原 256×256 图标去黑底，不缩放/裁切；待 CI 与模拟器/电视实机复验）
 - **兼容策略：** 一个代码库、一个 Universal APK；当前目标 minSdk API 23，不预先拆分 Legacy / Standard。v0.1.4 是此前正式发布版本。
 - **应用 ID：** `com.xiaobei206.hongguotvnext`
 - **参考项目：** [开心果 Android](https://github.com/xiaobei206/kaixinguo-android)；旧 TV 只读参考：[hongguoTV](https://github.com/xiaobei206/hongguoTV)
@@ -131,3 +131,14 @@
 - 对照旧 TV 的 `TvArtworkLoader.candidateUrls`，发现 NEXT 迁移时漏掉了 ByteDance CDN 的 JPEG 回退；本版恢复该逻辑，并增加原始 signed URL 后备。
 - 诊断页现在会显示封面成功/失败数量及最近失败原因。
 - 需在小米 E55A、E55S 和东芝 75U6900C 实机检查首页、排行榜、新剧、热搜和详情页封面。
+
+
+## 2026-11-30：电视版播放实验室与 RAM-only 预热
+
+- 新增设置入口「播放实验室」，采用电视遥控器友好的大卡片、明显焦点、方向键和 OK 操作；支持三档预设、自动 RAM 上限、手动 RAM 上限、关闭正文预取、预热深度 1–3 集、立即或结束前预取。
+- 新增持久化 playback-lab.json 配置；设置实际更新 Player 预热调度器与媒体缓存。
+- 电视端流注册会预先准备下一集的 HTTP Range 文件信息与 CENC 布局，并把可复用的原始字节保留在 RAM；切集复用预热的 stream URI。
+- 新增限额 RAM-only raw-media cache：按原始文件偏移存储、优先级淘汰、系统内存压力回收、真实 RAM 命中/分配/预取/网络读取计数。
+- 三档均不使用视频正文磁盘缓存。自动模式只在应用堆余量和方案上限内分配，手动上限不会预分配；下一集优先于更远的集。
+- 「结束前预取」按实际时间换算：默认提前 10 秒墙上时间，2× 时为媒体时间剩余 20 秒，3× 时为剩余 30 秒。
+- 新增单元测试覆盖三档默认值、倍速触发阈值和手动 RAM 上限边界。CI 构建不等价于目标电视实机验证；仍需在 Android 6 老电视、常规 Android 9+ 电视和高配电视验证长时间切集与内存回收。
