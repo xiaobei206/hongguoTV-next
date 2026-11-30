@@ -20,8 +20,8 @@ class PlaybackLabConfigTest {
     @Test
     fun nearEndLeadUsesRealTimeAndPlaybackSpeed() {
         val config = PlaybackLabConfig.forPreset(PlaybackLabPreset.COMPATIBILITY)
-        assertTrue(config.shouldStartBodyPrefetch(80.0, 100.0, 1f))
-        assertFalse(config.shouldStartBodyPrefetch(79.0, 100.0, 1f))
+        assertTrue(config.shouldStartBodyPrefetch(90.0, 100.0, 1f))
+        assertFalse(config.shouldStartBodyPrefetch(89.0, 100.0, 1f))
         assertTrue(config.shouldStartBodyPrefetch(70.0, 100.0, 3f))
         assertFalse(config.shouldStartBodyPrefetch(69.0, 100.0, 3f))
     }
