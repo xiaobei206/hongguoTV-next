@@ -84,6 +84,7 @@ fun interface Streams {
     fun shouldPrefetchMediaBody(): Boolean = false
     fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long = 0L
     fun releaseMemory(uri: String) {}
+    fun noteNetworkTrouble() {}
     fun stats(): PlaybackLabStats = PlaybackLabStats()
 }
 
