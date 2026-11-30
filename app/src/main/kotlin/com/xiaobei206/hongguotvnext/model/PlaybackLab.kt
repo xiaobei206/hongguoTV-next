@@ -14,10 +14,10 @@ enum class PlaybackLabPreset(
     val defaultAutoRamLimitMiB: Int,
     val defaultTimingId: String,
 ) {
-    COMPATIBILITY("compatibility", "兼容省心", "适合老电视：立即准备两集资源，正文在预计结束前 10 秒才预取。", 48, "near_end"),
-    BALANCED("balanced", "均衡流畅", "推荐日常使用：立即准备两集资源，RAM 允许时开始预取正文。", 128, "immediate"),
-    FLAGSHIP("flagship", "旗舰内存加速", "更积极利用安全的 RAM 余量，优先缓存下一集，不写视频闪存。", 384, "immediate"),
-    CUSTOM("custom", "自定义", "手动调整播放实验室参数。", 128, "immediate");
+    COMPATIBILITY("compatibility", "兼容省心", "适合老电视：立即准备两集资源，正文在预计结束前 10 秒才预取。", 128, "near_end"),
+    BALANCED("balanced", "均衡流畅", "推荐日常使用：立即准备两集资源，RAM 允许时开始预取正文。", 256, "immediate"),
+    FLAGSHIP("flagship", "旗舰内存加速", "更积极利用安全的 RAM 余量，优先缓存下一集，不写视频闪存。", 512, "immediate"),
+    CUSTOM("custom", "自定义", "手动调整播放实验室参数。", 256, "immediate");
 
     companion object {
         val oneTap: List<PlaybackLabPreset> = listOf(COMPATIBILITY, BALANCED, FLAGSHIP)
@@ -40,7 +40,7 @@ data class PlaybackLabConfig(
     val prewarmEnabled: Boolean = true,
     val resourceDepth: Int = 2,
     val ramModeId: String = RamCacheMode.AUTO.id,
-    val ramLimitMiB: Int = 128,
+    val ramLimitMiB: Int = 256,
     val autoRamLimitMiB: Int = PlaybackLabPreset.BALANCED.defaultAutoRamLimitMiB,
     val mediaPrefetchEnabled: Boolean = true,
     val prefetchTimingId: String = PlaybackLabPreset.BALANCED.defaultTimingId,
