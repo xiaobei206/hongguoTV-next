@@ -2,14 +2,14 @@
 
 - **仓库：** https://github.com/xiaobei206/hongguoTV-next
 - **主分支：** `main`
-- **版本：** `0.1.34`（启动页从原 256×256 图标去黑底，不缩放/裁切；待 CI 与模拟器/电视实机复验）
+- **版本：** `0.1.34` / versionCode 35（新增电视播放实验室与 RAM-only 视频预取；待 CI 与电视实机复验）
 - **兼容策略：** 一个代码库、一个 Universal APK；当前目标 minSdk API 23，不预先拆分 Legacy / Standard。v0.1.4 是此前正式发布版本。
 - **应用 ID：** `com.xiaobei206.hongguotvnext`
 - **参考项目：** [开心果 Android](https://github.com/xiaobei206/kaixinguo-android)；旧 TV 只读参考：[hongguoTV](https://github.com/xiaobei206/hongguoTV)
 
 ## 2026-11-29 接手复核：v0.1.9 之后的播放卡顿与上游提交评估
 
-- 当前 main：v0.1.33 / versionCode 34；对应正式发布工作流已成功：[Actions](https://github.com/xiaobei206/hongguoTV-next/actions/runs/45802934298)。
+- 历史复核基线：v0.1.33 / versionCode 34；对应正式发布工作流：[Actions](https://github.com/xiaobei206/hongguoTV-next/actions/runs/45802934298)。本次主分支已推进至 v0.1.34 / versionCode 35，播放实验室 CI 与实机验收状态以最新 Actions 为准。
 - 与 v0.1.9 对比共前进 68 个提交。以下文件 blob 完全相同：`model/Player.kt`、`playback/ExoVideo.kt`、`playback/Streams.kt`、`TvApplication.kt`、`gradle/libs.versions.toml`、`scripts/patch-openhongguo.py`。Media3 仍为 1.11.1；SDK 工作流固定版本也保持不变。因此，暂时没有证据把卡顿归咎于播放器状态机、ExoVideo、CENC 读取代码或依赖升级。
 - 最高优先级的本地 A/B 候选是提交 [5664983](https://github.com/xiaobei206/hongguoTV-next/commit/5664983cdca46a2d17582029a776b2443282fd4f)：为支持四边独立画面校准，把原来直接变换 `PlayerView.videoSurfaceView`（TextureView）的路径，改成对完整 AndroidView 使用 Compose `graphicsLayer`。这是 v0.1.9 以后确认发生的、直接涉及视频视图合成路径的重要变化；它是可验证的性能回归嫌疑，但尚未经过电视实测，不能宣称已经证实是卡顿根因。
 - 后续播放器焦点/控制栏改动主要在 `TvPlayerScreen.kt`；主页焦点溢出视口改动主要在 `MainActivity.kt`。不要把 UI 改动与媒体解码/网络吞吐混为一谈。
