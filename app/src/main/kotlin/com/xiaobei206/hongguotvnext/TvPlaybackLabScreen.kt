@@ -134,7 +134,7 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
             Text("自动目标上限：${draft.autoRamLimitMiB} MiB（方案目标，不是预分配量）；真实有效预算在运行时动态计算。",
                 color = LabMuted, fontSize = 15.sp)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(32, 64, 128, 256, 384).forEach { mib ->
+                listOf(64, 128, 256, 384, 512).forEach { mib ->
                     LabChoiceCard("$mib MiB", if (draft.autoRamLimitMiB == mib) "当前自动上限" else "设为自动上限",
                         draft.autoRamLimitMiB == mib, Modifier.weight(1f), compact = true) {
                         draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, autoRamLimitMiB = mib)
