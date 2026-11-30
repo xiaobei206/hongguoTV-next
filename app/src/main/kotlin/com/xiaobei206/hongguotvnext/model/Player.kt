@@ -805,8 +805,8 @@ class Player internal constructor(
                         if (!prewarmStillValid(sp, currentNumber, currentGen)) break
                         val stats = streams.stats()
                         val free = (stats.memoryEffectiveBudgetBytes - stats.memoryAllocatedBytes).coerceAtLeast(0L)
-                        val stillToPrepare = prepared.size - index
-                        val perEpisodeBudget = if (stillToPrepare > 0) free / stillToPrepare else free
+                        // Give the next episode first claim on free RAM; later episodes may use only what remains.
+                        val perEpisodeBudget = free
                         if (perEpisodeBudget <= 0L) {
                             prewarmStatus = "RAM 预算已用满，优先保留下一集"
                             break
