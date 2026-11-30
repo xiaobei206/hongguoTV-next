@@ -8,6 +8,8 @@ import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.xiaobei206.hongguotvnext.cenc.Layout
+import com.xiaobei206.hongguotvnext.model.PlaybackLabConfig
+import com.xiaobei206.hongguotvnext.model.PlaybackLabStats
 import com.xiaobei206.hongguotvnext.model.Streams
 import com.xiaobei206.hongguotvnext.model.debugLog
 import java.io.ByteArrayOutputStream
@@ -20,17 +22,37 @@ import java.util.UUID
  * it plays each at. It keeps the last few: the one playing, and one the
  * player may still read.
  */
-@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-class StreamRegistry(private val http: DataSource.Factory) : Streams {
+class StreamRegistry(
+    private val http: DataSource.Factory,
+    private val mediaCache: PlaybackMediaCache,
+) : Streams {
     private val streams = LinkedHashMap<String, StreamSource>()
 
     override fun register(sources: List<String>, key: ByteArray?): String {
         val uri = "$SCHEME://episode/${UUID.randomUUID()}.mp4"
         synchronized(this) {
-            streams[uri] = StreamSource(sources, key, http)
-            while (streams.size > 3) streams.remove(streams.keys.first())
+            streams[uri] = StreamSource(sources, key, http, mediaCache, uri)
+            // Up to five upcoming streams plus active and recently used items.
+            while (streams.size > 12) {
+                val oldest = streams.keys.first()
+                streams.remove(oldest)
+                mediaCache.releaseMemory(oldest)
+            }
         }
         return uri
+    }
+
+    override fun configure(config: PlaybackLabConfig) = mediaCache.configure(config)
+    override fun shouldPrefetchMediaBody(): Boolean = mediaCache.shouldPrefetchMediaBody()
+    override fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long =
+        get(uri)?.prefetchBody(maxBytes, priority) ?: 0L
+    override fun releaseMemory(uri: String) = mediaCache.releaseMemory(uri)
+    override fun noteNetworkTrouble() = mediaCache.noteNetworkTrouble()
+    override fun stats(): PlaybackLabStats = mediaCache.snapshot()
+
+    override fun prepare(uri: String) {
+        val source = get(uri) ?: throw IOException("下一集预读地址已失效")
+        source.prepare()
     }
 
     operator fun get(uri: String): StreamSource? = synchronized(this) { streams[uri] }
@@ -40,24 +62,28 @@ class StreamRegistry(private val http: DataSource.Factory) : Streams {
     }
 }
 
-/**
- * StreamSource is one episode's file on the CDN: a URL and its backup, and
- * the key that decrypts it, or none for a clear file. The first read learns
- * the file's size and, for an encrypted one, its layout; every read after
- * shares them.
- */
-@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-class StreamSource(val sources: List<String>, private val key: ByteArray?, private val http: DataSource.Factory) {
+/** One episode's raw bytes and CENC layout, keyed by its local playback URI in RAM. */
+class StreamSource(
+    val sources: List<String>,
+    private val key: ByteArray?,
+    private val http: DataSource.Factory,
+    private val mediaCache: PlaybackMediaCache,
+    private val cacheKey: String,
+) {
     class File(val size: Long, val layout: Layout?)
 
-    /** The source that answered last, which reads try first. */
-    @Volatile
-    var good = 0
-
+    @Volatile var good = 0
     private var file: File? = null
     private var failure: IOException? = null
 
-    /** The file's size and layout, learning them the first time; it blocks, on the player's loading thread. */
+    fun hasMemoryAt(position: Long): Boolean = mediaCache.hasMemoryAt(cacheKey, position)
+    fun readMemory(position: Long, target: ByteArray, offset: Int, length: Int): Int =
+        mediaCache.readMemory(cacheKey, position, target, offset, length)
+    fun storeMemory(position: Long, source: ByteArray, offset: Int, length: Int, priority: Int): Int =
+        mediaCache.storeMemory(cacheKey, position, source, offset, length, priority)
+    fun markActive(position: Long) = mediaCache.markActive(cacheKey, position)
+    fun recordNetworkBytes(bytes: Long) = mediaCache.recordNetworkBytes(bytes)
+
     @Synchronized
     fun prepare(): File {
         file?.let { return it }
@@ -66,6 +92,7 @@ class StreamSource(val sources: List<String>, private val key: ByteArray?, priva
         for ((i, source) in sources.withIndex()) {
             try {
                 val (head, total) = read(source, 0, 64L shl 10)
+                mediaCache.recordContentLength(source, total)
                 val layout = key?.let { k ->
                     Layout.open(total, k) { off, n ->
                         if (off + n <= head.size) head.copyOfRange(off.toInt(), (off + n).toInt()) else read(source, off, n).first
@@ -74,7 +101,7 @@ class StreamSource(val sources: List<String>, private val key: ByteArray?, priva
                 good = i
                 return File(total, layout).also { file = it }
             } catch (e: InterruptedIOException) {
-                throw e // the player gave up on this read: another may try again
+                throw e
             } catch (e: IOException) {
                 debugLog { "stream: ${Uri.parse(source).host}: $e" }
                 last = e
@@ -87,20 +114,67 @@ class StreamSource(val sources: List<String>, private val key: ByteArray?, priva
         throw last
     }
 
-    /** Reads `count` bytes of `source` at `offset`, and the file's size. */
+    /** Prefetch a bounded raw body prefix into RAM only. */
+    fun prefetchBody(maxBytes: Long, priority: Int): Long {
+        val fileInfo = prepare()
+        val allowance = if (maxBytes > 0L) maxBytes else mediaCache.availableMemoryBytes()
+        val count = minOf(fileInfo.size, allowance).coerceAtLeast(0L)
+        if (count <= 0L) return 0L
+        val alreadyCached = mediaCache.contiguousCachedBytes(cacheKey, 0L, count)
+        if (alreadyCached >= count) return 0L
+        val source = sources[good.coerceIn(0, sources.lastIndex)]
+        val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
+        var offset = alreadyCached
+        var retainedTotal = 0L
+        try {
+            ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count - offset).build())
+            val buffer = ByteArray(64 shl 10)
+            while (offset < count) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedIOException("媒体预取已取消")
+                val n = ds.read(buffer, 0, minOf(buffer.size.toLong(), count - offset).toInt())
+                if (n == C.RESULT_END_OF_INPUT) break
+                if (n <= 0) continue
+                mediaCache.recordNetworkBytes(n.toLong())
+                val retained = mediaCache.storeMemory(cacheKey, offset, buffer, 0, n, priority)
+                offset += n
+                retainedTotal += retained.toLong()
+                if (retained < n) break
+            }
+            mediaCache.recordPrefetchedBytes(retainedTotal)
+            return retainedTotal
+        } catch (e: IOException) {
+            if (e !is InterruptedIOException) mediaCache.noteNetworkTrouble()
+            throw e
+        } finally {
+            runCatching { ds.close() }
+        }
+    }
+
     private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long> {
         val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
         try {
             ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count).build())
-            val total = totalSize(ds.responseHeaders) ?: throw IOException("CDN 没有告知文件大小")
+            val total = totalSize(ds.responseHeaders) ?: mediaCache.cachedContentLength(source)
+                ?: throw IOException("CDN 没有告知文件大小")
             val out = ByteArrayOutputStream(count.toInt().coerceAtMost(1 shl 20))
             val buf = ByteArray(32 shl 10)
             while (out.size() < count) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedIOException("文件结构读取已取消")
                 val n = ds.read(buf, 0, minOf(buf.size.toLong(), count - out.size()).toInt())
                 if (n == C.RESULT_END_OF_INPUT) break
-                out.write(buf, 0, n)
+                if (n > 0) {
+                    mediaCache.recordNetworkBytes(n.toLong())
+                    out.write(buf, 0, n)
+                }
             }
-            return out.toByteArray() to total
+            val bytes = out.toByteArray()
+            // Header and CENC index ranges are part of resource prewarming. Keep the original
+            // bytes in RAM so playback can reuse them at the same file offsets.
+            if (bytes.isNotEmpty()) mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = 2)
+            return bytes to total
+        } catch (e: IOException) {
+            if (e !is InterruptedIOException) mediaCache.noteNetworkTrouble()
+            throw e
         } finally {
             ds.close()
         }
@@ -124,9 +198,7 @@ private fun totalSize(headers: Map<String, List<String>>): Long? {
  * off goes on from where it stopped, from the other source when there is
  * one, twice at most.
  */
-@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class CencDataSource(private val registry: StreamRegistry, private val http: DataSource.Factory) : BaseDataSource(true) {
-    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
     class Factory(private val registry: StreamRegistry, private val http: DataSource.Factory) : DataSource.Factory {
         override fun createDataSource(): DataSource = CencDataSource(registry, http)
     }
@@ -153,7 +225,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) f.size else minOf(f.size, position + dataSpec.length)
         source = s.good
         tries = 0
-        if (position < end) connect()
+        if (position < end && !s.hasMemoryAt(position)) connect()
         opened = true
         transferStarted(dataSpec)
         return end - position
@@ -163,7 +235,21 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         if (length == 0) return 0
         if (position >= end) return C.RESULT_END_OF_INPUT
         val want = minOf(length.toLong(), end - position).toInt()
+        val s = stream ?: throw IOException("播放资源已关闭")
         while (true) {
+            val readPosition = position
+            val cached = s.readMemory(readPosition, buffer, offset, want)
+            if (cached > 0) {
+                // A concurrent prefetch may fill bytes behind an open HTTP range. Close it so
+                // a subsequent cache miss reconnects at the true current position.
+                closeUpstream()
+                layout?.decrypt(buffer, offset, cached, readPosition)
+                position += cached
+                s.markActive(position)
+                bytesTransferred(cached)
+                return cached
+            }
+            if (upstream == null) connect()
             val n = try {
                 upstream!!.read(buffer, offset, want)
             } catch (e: IOException) {
@@ -172,15 +258,20 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 continue
             }
             if (n == C.RESULT_END_OF_INPUT) {
-                // The CDN stopped short of the range.
                 if (!again()) throw IOException("视频下载中断")
                 connect()
                 continue
             }
-            layout?.decrypt(buffer, offset, n, position)
-            position += n
-            stream?.good = source
-            bytesTransferred(n)
+            if (n > 0) {
+                s.recordNetworkBytes(n.toLong())
+                // Store the original bytes before in-place CENC decryption.
+                s.storeMemory(readPosition, buffer, offset, n, priority = 4)
+                layout?.decrypt(buffer, offset, n, readPosition)
+                position += n
+                s.markActive(position)
+                stream?.good = source
+                bytesTransferred(n)
+            }
             return n
         }
     }
@@ -206,6 +297,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private fun again(): Boolean {
         val s = stream ?: return false
         if (tries >= 2 || Thread.currentThread().isInterrupted) return false
+        registry.noteNetworkTrouble()
         tries++
         source = (source + 1) % s.sources.size
         return true
@@ -228,6 +320,8 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 opened = false
                 transferEnded()
             }
+            stream = null
+            layout = null
         }
     }
 }
