@@ -1,3 +1,9 @@
+## v0.1.35 — 同步 openhongguo v1.0.2
+- 将电视端 CI 固定 SDK 源码从旧 commit 升级到自有正式 Release `v1.0.2`（`68fd4d23afd8f2688bae874b37ea1604b518cb79`）。
+- 保留电视专用匿名设备诊断扩展；SDK 源码先执行 Go 与 mobile core 测试，再构建本地 Android AAR，之后执行 App 单元测试、Lint、Universal APK ABI/签名/SHA-256 检查。
+- 同步 V5 播放请求参数、分集内容类型和设备画像签名逻辑；不更改电视 UI、媒体缓存和设备接力协议。
+- Android 版本升至 `0.1.35` / `versionCode 36`。CI 成功后发布正式签名 Universal APK；真实电视播放、解码及长时间运行仍须实机验证。
+
 ## v0.1.33 — 启动图标只去黑底，保持原始画布
 
 ## v0.1.34 — 电视播放实验室与 RAM-only 预热
