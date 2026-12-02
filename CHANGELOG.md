@@ -259,3 +259,8 @@
 ### 验证状态
 - CI #20 已通过单元测试、Lint、Debug 构建、ABI 原生库检查、正式签名 Release 构建及证书/SHA 验证；产物见 [Actions #20](https://github.com/xiaobei206/hongguoTV-next/actions/runs/45346930533)。
 - v0.1.0 已有正式 GitHub Release：[查看发布页](https://github.com/xiaobei206/hongguoTV-next/releases/tag/v0.1.0)。CI 成功不等于真机播放、遥控器和手机接力已验证。
+
+## v0.1.35 release candidate verification
+
+- openhongguo v1.0.2（commit `68fd4d23afd8f2688bae874b37ea1604b518cb79`）SDK Go tests、Android AAR build、App unit tests、Android Lint、test APK、ABI inspection、正式签名 APK build 和证书/SHA-256 检查均通过（Android CI run `46893653687`）。
+- 通过后发布 Universal signed APK、证书信息和 SHA-256；Android 自动化成功不等于电视实机播放验收。
