@@ -896,17 +896,6 @@ replace_function(
 # playPipe can receive player EOF just before the goroutine running
 # ff.Wait publishes its result. Avoid classifying that scheduling race as
 # a user stop; also stress the VLC pipe regression test after patching.
-replace_once(
-    "internal/media/play.go",
-    "\t\"sync\"\n\t\"syscall\"\n)",
-    "\t\"sync\"\n\t\"syscall\"\n\t\"time\"\n)",
-)
-
-replace_once(
-    "internal/media/play.go",
-    "\tvar ffRunErr error\n\tselect {\n\tcase ffRunErr = <-ffDone:\n\tdefault:\n\t\t// The player quit while ffmpeg was still producing the stream.\n\t\tcancelSrc()\n\t\t<-ffDone\n\t\treturn ErrStopped\n\t}",
-    "\tvar ffRunErr error\n\tselect {\n\tcase ffRunErr = <-ffDone:\n\tcase <-time.After(500 * time.Millisecond):\n\t\t// The player may have consumed the complete stream just before the\n\t\t// ff.Wait goroutine published its result. Allow that signal to arrive\n\t\t// before treating the player exit as an early stop.\n\t\tcancelSrc()\n\t\t<-ffDone\n\t\treturn ErrStopped\n\t}",
-)
 
 replace_function(
     "internal/media/play_test.go",
