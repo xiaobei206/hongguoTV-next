@@ -759,12 +759,15 @@ replace_once(
 replace_once(
     "sdk/media.go",
     """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
-				_, _, _ = c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)""",
+				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)""",
     """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
 				if c.logger != nil {
 					c.logger.Printf("playback legacy attempt")
 				}
-				_, _, _ = c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)""",
+				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
+				if legacyErr != nil && c.logger != nil {
+					c.logger.Printf("playback legacy attempt failed: %v", legacyErr)
+				}""",
 )
 
 with (ROOT / "sdk/profile_diagnostic_test.go").open("w", encoding="utf-8") as f:
