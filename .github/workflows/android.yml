@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="a74e7ea72249c8c16533e4ec4cb565d8daff1dc9"
+          expected="d8b8fcf706bcf711c43d6b29d4556096ca8f6e28"
           actual="$(git -C .build/openhongguo rev-parse HEAD)"
           test "$actual" = "$expected"
           echo "Pinned openhongguo source revision: $actual"
@@ -300,7 +300,7 @@ jobs:
         if: steps.release-signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: hongguoTV-next-v0.1.37-formal-release
+          name: hongguoTV-next-v0.1.38-formal-release
           path: |
             dist/hongguoTV-next-v0.1.36-universal-release-signed.apk
             dist/hongguoTV-next-v0.1.36-RELEASE-SHA256SUMS.txt
