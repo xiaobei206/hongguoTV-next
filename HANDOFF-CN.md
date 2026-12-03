@@ -12,7 +12,7 @@
 - 用户反馈 TV Next 与 Android/iOS/Web 等客户端同步出现 `openhongguo: 位置异常/未知异常 (code 110001, unknown)`；Android SDK trace 确认请求 `/novel/player/video_detail/v1/` 得到 HTTP 200、125-byte JSON，`stage=server_business_error`，错误发生在媒体 URL/CDN/Range/解码之前。
 - 共享 SDK `xiaobei206/openhongguo` 的 v1.0.4 改为仅在播放接口遇到业务码 110001 时按 `deviceResets` 上限重置匿名 Profile 并重试；非播放接口同码不轮换。核心全量 CI Run #61 已通过；正式 SDK v1.0.4 Release 资产与 tag SHA 仍以实际发布状态为准。
 - TV 原有补丁特意关闭 HTTP 200 空响应触发的身份轮换，因为空响应可能是路由兼容回退场景；本轮将补丁适配到 v1.0.4：仍禁止空响应轮换，但保留播放 110001 轮换与明确 DEVICE_REJECTED 处理。
-- 本次 TV 目标版本 0.1.37 / versionCode 38。源码提交、Android CI、正式签名 Release 和电视实机播放是四个独立状态；未完成前不声称用户电视已经恢复。
+- 本次 TV 目标版本 0.1.37 / versionCode 38。发布工作流的 workflow_run listener 已加入 default main；为确保它取得正式签名 APK，Android CI artifact name 也同步为 hongguoTV-next-v0.1.37-formal-release（原 0.1.36 名称会导致下载 artifact 失败）。源码提交、Android CI、正式签名 Release 和电视实机播放是四个独立状态；未完成前不声称用户电视已经恢复。
 - 首次验证优先：在原来失败的电视安装 0.1.37，重试同一集；若仍失败，立刻复制 TV 播放诊断，检查是否出现 profile reset/register、换后匿名身份短摘要、110001 重试结果及最终业务码。
 - SDK 错误 110001 是否在红果所有端点上都等价于身份风控仍属经验假设；目前只按“播放接口”限制处理，未泛化到搜索/列表/详情 API。
 

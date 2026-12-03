@@ -1,3 +1,7 @@
+## 2026-12-03 — 修复 TV Next v0.1.37 正式 Release 工件名
+
+- Android CI 原先仍上传 hongguoTV-next-v0.1.36-formal-release/test-apk，而 v0.1.37 workflow_run publisher 查找 v0.1.37 工件名；即使 CI 通过，发布器也可能找不到 APK。
+- 将测试/正式签名 artifact name 同步到 v0.1.37，保留正式签名、certificate、SHA-256 检查；后续提交以 release marker 重新触发 Android CI，再由 v0.1.37 publisher 发布。
 ## 2026-12-03：v0.1.37 适配 openhongguo v1.0.4 播放 110001
 
 - 针对多个客户端同时出现的 `HTTP 200 + code 110001` 播放详情业务错误，电视端同步到共享 SDK v1.0.4 的播放专用匿名身份轮换。

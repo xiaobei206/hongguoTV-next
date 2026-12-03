@@ -202,7 +202,7 @@ jobs:
       - name: Upload test APK and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: hongguoTV-next-v0.1.36-test-apk
+          name: hongguoTV-next-v0.1.37-test-apk
           path: |
             dist/hongguoTV-next-v0.1.36-universal-test-signed.apk
             dist/hongguoTV-next-v0.1.36-SHA256SUMS.txt
@@ -300,7 +300,7 @@ jobs:
         if: steps.release-signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: hongguoTV-next-v0.1.36-formal-release
+          name: hongguoTV-next-v0.1.37-formal-release
           path: |
             dist/hongguoTV-next-v0.1.36-universal-release-signed.apk
             dist/hongguoTV-next-v0.1.36-RELEASE-SHA256SUMS.txt
