@@ -1,5 +1,7 @@
 ## [0.1.38] - 2026-12-03
 
+- Release candidate: versionCode 39; formal APK is verified against the project's release certificate and SHA-256 before publication.
+
 ### openhongguo v1.0.5 与 TV 手动身份更换
 - 正式构建固定使用自有 openhongguo v1.0.5（commit d8b8fcf706bcf711c43d6b29d4556096ca8f6e28）；保留 TV 专用保护：空 HTTP 2xx 响应不触发自动换身份，只允许明确 DEVICE_REJECTED 与播放业务码 110001 按原策略处理。
 - 独立诊断页新增“更换匿名设备”，手动更换当前电视的匿名 profile；失败时 SDK 尝试恢复旧身份。
