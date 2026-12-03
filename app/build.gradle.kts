@@ -18,12 +18,12 @@ val appPackagingRequested = gradle.startParameter.taskNames.any { taskName ->
 }
 if (appPackagingRequested && openhongguoAarFile == null) {
     throw GradleException(
-        "红果 TV Next 的安装包必须使用自维护 openhongguo AAR。请先按 README.md 构建 SDK，" +
-            "再添加 -PopenhongguoAar=<openhongguo-release.aar>；不能回退到官方 Maven SDK。"
+        "红果 TV Next 的安装包必须使用固定校验的 openhongguo v1.0.3 Android AAR。请先按 README.md 下载并校验 SDK，" +
+            "再添加 -PopenhongguoAar=<openhongguo-android.aar>；不能回退到 Maven SDK。"
     )
 }
 if (appPackagingRequested && openhongguoAarFile?.isFile != true) {
-    throw GradleException("找不到自维护 openhongguo AAR：${openhongguoAarFile?.absolutePath}")
+    throw GradleException("找不到 openhongguo v1.0.3 Android AAR：${openhongguoAarFile?.absolutePath}")
 }
 val releaseKeyFile = rootProject.file("hongguoTV-next-release.jks")
 val signingSecretsFile = rootProject.file("signing-secrets.txt")

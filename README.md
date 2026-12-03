@@ -23,7 +23,7 @@
 
 ## 当前验证状态
 
-当前开发版本为 v0.1.9。新增界面校准与视频画面校准；当前仍须用对应 Android CI 和目标电视确认构建及渲染行为。统一安装包的最低系统要求已设为 Android 6.0（API 23），并加入 Core Library Desugaring、旧版封面解码与文件/NSD 兼容实现。正式发布由带 release 标记的提交对应的 Android CI 全部通过后自动完成；老电视实机安装/播放仍需单独验收。本版修复此前只升级官方 Maven SDK、却未接入开心果空响应恢复实现的问题：Android CI 固定检出自维护的 `openhongguo` 提交 `1e9334185a46033bcc4e3e30fc41f649958b1389`，运行 SDK Go 测试、应用诊断补丁、编译本地 AAR，再将该 AAR 注入 NEXT。V5 POST 返回 HTTP 200 空响应后，SDK 会尝试同一身份的签名、无请求体 `video_tab` GET，并严格校验当前分集；APK 打包没有指定该 AAR 会直接失败。
+本分支以已发布的 v0.1.9 源码提交 `631daf88519bc4bcec1d03ad8a0d7546b9554f31` 为唯一电视端基线。SDK 固定使用 `xiaobei206/openhongguo@v1.0.3` 正式 Android AAR，资产 SHA-256 为 `49d6b3ead15755836d846a2428f877d15e530b8a67514b20ae99e961a4090e10`。该 SDK 增加 `video_tab` 单集兼容回退、统一持久化设备档案、H.264/AVC 兼容流选择及 HEVC 元数据兼容处理。APK 打包任务强制传入 `-PopenhongguoAar=...`，不会静默回退到 Maven 版本。
 
 v0.1.3 的播放空响应修复已通过 Android CI 并正式发布；SDK 空响应回退的目标电视实播仍需在设备上验证。不能把 CI 构建成功等同于特定电视的硬件解码或播放成功。
 
@@ -51,11 +51,11 @@ echo '49d6b3ead15755836d846a2428f877d15e530b8a67514b20ae99e961a4090e10  .build/o
 
 `versionName` 为 `0.1.9-SDK1.0.3`，`versionCode` 为 38，以便覆盖仓库此前发布的 v0.1.36（versionCode 37）及更早版本。
 
-Windows 用户可在已配置相同 Go/NDK 环境的 WSL 中执行 SDK 构建；CI 使用相同脚本和 AAR 注入参数。
+Windows 用户可在 WSL 中按上述命令下载并校验 AAR，再执行 Gradle 构建；本分支不需要本地编译 Go SDK。
 
 CI 将单元测试、Android Lint、Debug 构建分成独立步骤，并使用 Gradle 缓存；Debug APK 使用 Android Debug 测试证书，通过 Workflow Artifact 提供下载。测试签名 APK 不等于正式发布签名，也不保证能够覆盖安装未来正式签名版本。
 
-若在 GitHub Actions Secrets 配齐四项正式签名 Secret，CI 还会从仓库根目录安全还原独立发布 JKS，构建并验证正式签名 Release APK，输出证书指纹与 SHA-256，并在结束后删除临时密钥文件。四项全部未配置时只生成测试签名版本；只配置其中一部分会明确失败。
+CI 直接读取仓库根目录的正式 JKS 与 `signing-secrets.txt`，构建正式签名 Release APK，并校验证书指纹与 SHA-256；不使用 Android Debug 测试证书冒充正式包。
 
 ## 播放 SDK 来源
 
