@@ -1,12 +1,12 @@
 # 红果 TV Next
 
-> 当前开发版本：**v0.1.35**。新增电视专用播放实验室：三档预设、自动/手动 RAM 缓存预算、后续集正文预取与实时缓存监控；视频正文缓存仅驻留内存，不写入闪存。系统启动页从原 256×256 启动图生成透明背景副本，只移除黑底，保留原画布比例与果子位置。
+> 当前开发版本：**v0.1.36**。新增电视专用播放实验室：三档预设、自动/手动 RAM 缓存预算、后续集正文预取与实时缓存监控；视频正文缓存仅驻留内存，不写入闪存。系统启动页从原 256×256 启动图生成透明背景副本，只移除黑底，保留原画布比例与果子位置。
 
 独立的新一代 Android TV 客户端。所有新版开发仅写入本仓库；旧版 [hongguoTV](https://github.com/xiaobei206/hongguoTV) 保持只读，手机/平板项目 [kaixinguo-android](https://github.com/xiaobei206/kaixinguo-android) 是核心架构参考。
 
-## v0.1.35 SDK 更新
+## v0.1.36 SDK 更新
 
-- 构建及正式发布现在固定使用自有 `openhongguo v1.0.2`（commit `68fd4d23afd8f2688bae874b37ea1604b518cb79`），不再继续使用 11 月的旧 SDK 源码。
+- 构建及正式发布现在固定使用自有 `openhongguo v1.0.3`（commit `c38e6e063173845b3f65f8f294981a38d41321ba`），不再继续使用 11 月的旧 SDK 源码。
 - CI 对该源码应用 TV 专用诊断补丁并执行 SDK/mobile core 测试，再构建正式签名 APK。
 - 自动化通过不等同于电视实机播放成功；旧电视的编解码器支持、切集响应和连续播放仍需验证。
 
@@ -49,7 +49,7 @@ v0.1.0 的正式签名 APK SHA-256：`11145b0b612765dfaef40b57e191d54a6342307105
 ```bash
 mkdir -p .build
 git clone https://github.com/xiaobei206/openhongguo .build/openhongguo
-git -C .build/openhongguo checkout 68fd4d23afd8f2688bae874b37ea1604b518cb79
+git -C .build/openhongguo checkout c38e6e063173845b3f65f8f294981a38d41321ba
 python3 scripts/patch-openhongguo.py .build/openhongguo
 (cd .build/openhongguo && go test ./...)
 (cd .build/openhongguo/bindings/mobile/core && go test ./...)
@@ -69,7 +69,7 @@ CI 将单元测试、Android Lint、Debug 构建分成独立步骤，并使用 G
 
 ## 播放 SDK 来源
 
-- 固定源码：`xiaobei206/openhongguo@68fd4d23afd8f2688bae874b37ea1604b518cb79`。
+- 固定源码：`xiaobei206/openhongguo@c38e6e063173845b3f65f8f294981a38d41321ba`。
 - `scripts/patch-openhongguo.py` 用于暴露不含敏感参数的 HTTP 状态、响应长度与接口路径，并保留当前 SDK 的播放回退逻辑。
 - CI 先运行 SDK 与 mobile core 的 Go 测试，再编译本地 AAR；不会把官方 Maven AAR 用作正式打包输入。
 

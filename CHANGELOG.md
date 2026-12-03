@@ -1,3 +1,11 @@
+## v0.1.36 — 同步 openhongguo v1.0.3 兼容编码回退
+
+- 固定电视端 CI 和正式构建使用自有 `openhongguo v1.0.3`（commit `c38e6e063173845b3f65f8f294981a38d41321ba`），不再使用 v1.0.2。
+- 新 SDK 读取播放模型中的 `fallback_api`，按上游兼容编码参数尝试备用流，并优先选择 H.264；ByteVC2/VVC-only 模型会明确回退，不再误报为有效画面。
+- 保留 TV 专用匿名设备诊断补丁、Android 6.0/API 23 兼容、Media3/CENC、电视接力、播放实验室和现有用户数据。
+- 版本升至 `0.1.36` / `versionCode 37`；CI 继续检查 SDK/mobile core、App 单测、Lint、ABI、正式签名、16 KB ELF/ZIP 对齐和 SHA-256。
+- CI 通过不代表东芝、小米或华为电视的异常分集、硬件解码与长时间连续播放已完成实机验收。
+
 ## v0.1.35 — 同步 openhongguo v1.0.2
 - 将电视端 CI 固定 SDK 源码从旧 commit 升级到自有正式 Release `v1.0.2`（`68fd4d23afd8f2688bae874b37ea1604b518cb79`）。
 - 保留电视专用匿名设备诊断扩展；SDK 源码先执行 Go 与 mobile core 测试，再构建本地 Android AAR，之后执行 App 单元测试、Lint、Universal APK ABI/签名/SHA-256 检查。

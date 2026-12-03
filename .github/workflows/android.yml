@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: xiaobei206/openhongguo
-          ref: 68fd4d23afd8f2688bae874b37ea1604b518cb79
+          ref: c38e6e063173845b3f65f8f294981a38d41321ba
           path: .build/openhongguo
 
       - name: Cache Gradle dependencies
@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected="68fd4d23afd8f2688bae874b37ea1604b518cb79"
+          expected="c38e6e063173845b3f65f8f294981a38d41321ba"
           actual="$(git -C .build/openhongguo rev-parse HEAD)"
           test "$actual" = "$expected"
           echo "Pinned openhongguo source revision: $actual"
