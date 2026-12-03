@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: xiaobei206/openhongguo
-          ref: a74e7ea72249c8c16533e4ec4cb565d8daff1dc9
+          ref: d8b8fcf706bcf711c43d6b29d4556096ca8f6e28
           path: .build/openhongguo
 
       - name: Cache Gradle dependencies
@@ -202,7 +202,7 @@ jobs:
       - name: Upload test APK and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: hongguoTV-next-v0.1.37-test-apk
+          name: hongguoTV-next-v0.1.38-test-apk
           path: |
             dist/hongguoTV-next-v0.1.36-universal-test-signed.apk
             dist/hongguoTV-next-v0.1.36-SHA256SUMS.txt

@@ -1,0 +1,97 @@
+name: Publish v0.1.38 formal release
+
+on:
+  workflow_run:
+    workflows: ["Android CI"]
+    types: [completed]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    if: "${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' }}"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the exact Android CI source commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Check whether this commit is the final release marker
+        id: release-marker
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git log -1 --format=%B | grep -Fq 'release: prepare v0.1.38 final'; then
+            echo "matches=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "matches=false" >> "$GITHUB_OUTPUT"
+            echo "This successful CI run is not the final v0.1.38 release candidate."
+          fi
+
+      - name: Ensure this is still the latest main commit
+        id: current-head
+        shell: bash
+        env:
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          current="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | awk '{print $1}')"
+          if [[ "$current" == "$TARGET_SHA" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping stale release candidate $TARGET_SHA; main is now $current."
+          fi
+
+      - name: Download signed APK from the successful CI run
+        if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: hongguoTV-next-v0.1.38-formal-release
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: dist
+
+      - name: Verify release assets
+        if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/hongguoTV-next-v0.1.38-universal-release-signed.apk
+          test -s dist/hongguoTV-next-v0.1.38-RELEASE-SHA256SUMS.txt
+          test -s dist/hongguoTV-next-v0.1.38-release-certificate.txt
+          (cd dist && sha256sum -c hongguoTV-next-v0.1.38-RELEASE-SHA256SUMS.txt)
+          grep -Fq 'ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34' dist/hongguoTV-next-v0.1.38-release-certificate.txt
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.38
+          target_commitish: ${{ github.event.workflow_run.head_sha }}
+          name: 红果 TV Next v0.1.38
+          draft: false
+          prerelease: false
+          make_latest: true
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          body: |
+            ## 红果 TV Next v0.1.38
+
+            ### 播放接口 110001 匿名身份恢复
+            - 将固定 SDK 升级到自有 openhongguo v1.0.5；播放接口遇到 HTTP 200 + 业务码 110001 时，按现有上限重置匿名档案并重试。
+            - 保留 TV 专用空响应保护：普通 HTTP 200 空响应不会触发身份轮换；明确 DEVICE_REJECTED 仍按 SDK 原规则处理。
+            - SDK 补丁保留请求/档案诊断的脱敏短摘要，不记录原始 device_id、Token、Cookie 或签名 URL。
+            ### 验证范围
+            - Android CI 执行 SDK/应用测试、Lint、ABI 检查、APK 构建、正式签名和 SHA-256 校验。
+            - 自动化构建通过不等于已完成电视实机验收。Android 6 老电视、普通 Android 9+ 电视及高配电视仍需验证长时间播放、切集时延和内存回收。
+          files: |
+            dist/hongguoTV-next-v0.1.38-universal-release-signed.apk
+            dist/hongguoTV-next-v0.1.38-RELEASE-SHA256SUMS.txt
+            dist/hongguoTV-next-v0.1.38-release-certificate.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
