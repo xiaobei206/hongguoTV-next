@@ -1,3 +1,11 @@
+## v0.1.37 — 修复播放业务码 110001 的匿名身份轮换
+
+- 电视端 SDK 升级到自有 openhongguo v1.0.4。播放接口遇到 HTTP 200 + 业务码 110001（未知异常/位置异常）时，按现有 deviceResets 上限重置匿名档案并重试。
+- 保留 TV 的专用保护：普通 HTTP 200 空响应仍不触发匿名身份轮换；明确 DEVICE_REJECTED 仍按 SDK 原逻辑处理。
+- 更新 TV SDK 补丁脚本，确保构建期不会覆盖或屏蔽共享 SDK 对 110001 的新处理，并保留对空响应的 TV 特殊行为。
+- 版本升至 `0.1.37` / `versionCode 38`；正式构建固定 v1.0.4 tag/commit，执行 SDK 与 mobile-core 测试、App 单测、Lint、ABI、16 KB 对齐、签名和 SHA-256 检查。
+- Mock/CI 通过只验证受控测试，不代表目标电视已实机恢复；仍需在东芝、小米与华为电视上验证首次播放和切集。
+
 ## v0.1.36 — 同步 openhongguo v1.0.3 兼容编码回退
 
 - 正式发布候选：Android CI 完成 AAR 构建、单元测试、Lint、ABI/16 KB 对齐、签名证书与 SHA-256 校验后，由独立发布工作流上传 Universal APK、证书指纹和校验文件。

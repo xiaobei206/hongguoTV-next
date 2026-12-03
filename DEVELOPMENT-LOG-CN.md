@@ -1,3 +1,10 @@
+## 2026-12-03：v0.1.37 适配 openhongguo v1.0.4 播放 110001
+
+- 针对多个客户端同时出现的 `HTTP 200 + code 110001` 播放详情业务错误，电视端同步到共享 SDK v1.0.4 的播放专用匿名身份轮换。
+- 保留 TV 既有空响应策略：普通空响应不触发换身份；110001 只在 ResolvePlayback 流程内轮换，按原 deviceResets 上限重试。
+- 更新 TV 构建期 SDK patcher，避免它将 v1.0.4 新逻辑覆盖回旧行为。新增版本 0.1.37 / versionCode 38。
+- 验证边界：共享 SDK 完整 CI 已通过；TV 专用 patcher 仍需在 CI 中对 v1.0.4 源码执行，再由 Android CI 验证 TV AAR、应用测试、Lint、ABI、签名与 SHA-256。电视真机播放尚待验证。
+
 ## 2026-11-29：接手核查 v0.1.9 之后的播放卡顿与上游提交
 - 对比 v0.1.9 与 main 共 68 个提交；Player.kt、ExoVideo.kt、Streams.kt、TvApplication.kt、版本目录、openhongguo 补丁脚本内容未变，Media3 仍为 1.11.1。没有依据认定核心播放状态机或 CENC 源代码在中间被改坏。
 - 找到一个直接涉及视频视图渲染路径的 A/B 候选：[5664983](https://github.com/xiaobei206/hongguoTV-next/commit/5664983cdca46a2d17582029a776b2443282fd4f) 将 TextureView 直接变换改为整个 AndroidView 的 Compose graphicsLayer，以支持独立边界校准。可能影响弱电视合成性能，但还没有实机证据证明其为根因。
