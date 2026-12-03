@@ -1,0 +1,176 @@
+name: Android CI SDK 1.0.3
+
+on:
+  push:
+    branches:
+      - release/v0.1.9-sdk1.0.3
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: SDK pin, unit tests, lint, ABI and signed APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Gradle dependencies
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          test -x "$sdk/cmdline-tools/latest/bin/sdkmanager" || {
+            echo "sdkmanager is missing from the runner Android SDK: $sdk" >&2
+            exit 1
+          }
+
+      - name: Install Android compile SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager --channel=3 --install "platforms;android-37.0" "build-tools;37.0.0" "platform-tools"
+
+      - name: Download and verify the exact openhongguo v1.0.3 Android AAR
+        id: sdk-aar
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          aar="$GITHUB_WORKSPACE/.build/openhongguo-android.aar"
+          curl --fail --location --retry 3 \
+            "https://github.com/xiaobei206/openhongguo/releases/download/v1.0.3/openhongguo-android.aar" \
+            --output "$aar"
+          expected="49d6b3ead15755836d846a2428f877d15e530b8a67514b20ae99e961a4090e10"
+          printf '%s  %s\n' "$expected" "$aar" | sha256sum --check -
+          unzip -t "$aar" >/dev/null
+          native_entries="$(unzip -Z1 "$aar" | grep -E '^jni/[^/]+/.*\.so$' || true)"
+          if [[ -z "$native_entries" ]]; then
+            echo "::error::The v1.0.3 AAR contains no JNI libraries."
+            exit 1
+          fi
+          for abi in x86_64 arm64-v8a armeabi-v7a; do
+            if ! printf '%s\n' "$native_entries" | grep -q "^jni/$abi/"; then
+              echo "::error::The v1.0.3 AAR is missing native libraries for $abi"
+              exit 1
+            fi
+            if ! printf '%s\n' "$native_entries" | grep -q "^jni/$abi/libgojni\.so$"; then
+              echo "::error::The v1.0.3 AAR is missing libgojni.so for $abi"
+              exit 1
+            fi
+          done
+          echo "OPENHONGGUO_AAR=$aar" >> "$GITHUB_ENV"
+          echo "Verified openhongguo v1.0.3 AAR and all three ABIs."
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Run app unit tests against the pinned SDK AAR
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest -PopenhongguoAar="$OPENHONGGUO_AAR"
+
+      - name: Run Android Lint and print report
+        shell: bash
+        run: |
+          set +e
+          ./gradlew --no-daemon --stacktrace lintDebug -PopenhongguoAar="$OPENHONGGUO_AAR"
+          result=$?
+          set -e
+          report="$(find app/build -type f -name 'lint-results-debug.txt' -print -quit)"
+          if [[ -n "$report" ]]; then
+            echo "Full Android Lint report: $report"
+            cat "$report"
+          else
+            echo "Android Lint report was not generated." >&2
+          fi
+          exit "$result"
+
+      - name: Build debug APK
+        run: ./gradlew --no-daemon --stacktrace assembleDebug -PopenhongguoAar="$OPENHONGGUO_AAR"
+
+      - name: Inspect APK minimum SDK and packaged ABIs
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$(find app/build/outputs/apk/debug -type f -iname '*universal*.apk' -print -quit)"
+          if [[ -z "$apk" ]]; then
+            echo "::error::No universal debug APK output was generated"
+            exit 1
+          fi
+          actual_min_sdk="$("$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" | sed -n "s/^sdkVersion:'\\([0-9][0-9]*\\)'$/\\1/p")"
+          if [[ "$actual_min_sdk" != "23" ]]; then
+            echo "::error::Expected minSdk API 23, found '${actual_min_sdk:-missing}'."
+            exit 1
+          fi
+          entries="$(unzip -Z1 "$apk")"
+          for abi in x86_64 arm64-v8a armeabi-v7a; do
+            abi_entries="$(printf '%s\n' "$entries" | grep -E "^lib/$abi/.*\.so$" || true)"
+            if [[ -z "$abi_entries" ]]; then
+              echo "::error::Universal APK is missing native libraries for $abi"
+              exit 1
+            fi
+            if ! printf '%s\n' "$abi_entries" | grep -q '/libgojni\.so$'; then
+              echo "::error::openhongguo libgojni.so is missing for $abi"
+              exit 1
+            fi
+          done
+          echo "Verified minimum SDK API 23 and x86_64/arm64-v8a/armeabi-v7a."
+
+      - name: Verify formal signing inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$GITHUB_WORKSPACE/hongguoTV-next-release.jks"
+          test -s "$GITHUB_WORKSPACE/signing-secrets.txt"
+          echo "Root-level release keystore and signing properties are present."
+
+      - name: Build formally signed universal release APK
+        run: ./gradlew --no-daemon --stacktrace assembleRelease -PopenhongguoAar="$OPENHONGGUO_AAR"
+
+      - name: Verify formal certificate and APK SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          apk="$(find app/build/outputs/apk/release -type f -iname '*universal*.apk' -print -quit)"
+          if [[ -z "$apk" ]]; then
+            echo "::error::Could not locate the universal release APK."
+            exit 1
+          fi
+          output="hongguoTV-next-v0.1.9-SDK1.0.3-universal-release-signed.apk"
+          cp "$apk" "dist/$output"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "dist/$output" > "dist/hongguoTV-next-v0.1.9-SDK1.0.3-release-certificate.txt"
+          grep -Fq 'ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34' "dist/hongguoTV-next-v0.1.9-SDK1.0.3-release-certificate.txt"
+          (cd dist && sha256sum "$output" > hongguoTV-next-v0.1.9-SDK1.0.3-RELEASE-SHA256SUMS.txt)
+          cat "dist/hongguoTV-next-v0.1.9-SDK1.0.3-RELEASE-SHA256SUMS.txt"
+          echo "Release signing certificate matches the previously published v0.1.9 certificate."
+
+      - name: Upload formally signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: hongguoTV-next-v0.1.9-SDK1.0.3-formal-release
+          path: |
+            dist/hongguoTV-next-v0.1.9-SDK1.0.3-universal-release-signed.apk
+            dist/hongguoTV-next-v0.1.9-SDK1.0.3-RELEASE-SHA256SUMS.txt
+            dist/hongguoTV-next-v0.1.9-SDK1.0.3-release-certificate.txt
+          if-no-files-found: error
+          retention-days: 30

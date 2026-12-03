@@ -5,8 +5,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val patchedOpenhongguoAar = providers.gradleProperty("patchedOpenhongguoAar").orNull
-val patchedOpenhongguoAarFile = patchedOpenhongguoAar?.let { rootProject.file(it) }
+val openhongguoAar = providers.gradleProperty("openhongguoAar").orNull
+val openhongguoAarFile = openhongguoAar?.let { rootProject.file(it) }
 val appPackagingRequested = gradle.startParameter.taskNames.any { taskName ->
     val task = taskName.substringAfterLast(':')
     task.equals("assemble", ignoreCase = true) ||
@@ -16,14 +16,14 @@ val appPackagingRequested = gradle.startParameter.taskNames.any { taskName ->
         task.startsWith("packageRelease", ignoreCase = true) ||
         task.startsWith("bundle", ignoreCase = true)
 }
-if (appPackagingRequested && patchedOpenhongguoAarFile == null) {
+if (appPackagingRequested && openhongguoAarFile == null) {
     throw GradleException(
         "红果 TV Next 的安装包必须使用自维护 openhongguo AAR。请先按 README.md 构建 SDK，" +
-            "再添加 -PpatchedOpenhongguoAar=<openhongguo-release.aar>；不能回退到官方 Maven SDK。"
+            "再添加 -PopenhongguoAar=<openhongguo-release.aar>；不能回退到官方 Maven SDK。"
     )
 }
-if (appPackagingRequested && patchedOpenhongguoAarFile?.isFile != true) {
-    throw GradleException("找不到自维护 openhongguo AAR：${patchedOpenhongguoAarFile?.absolutePath}")
+if (appPackagingRequested && openhongguoAarFile?.isFile != true) {
+    throw GradleException("找不到自维护 openhongguo AAR：${openhongguoAarFile?.absolutePath}")
 }
 val releaseKeyFile = rootProject.file("hongguoTV-next-release.jks")
 val signingSecretsFile = rootProject.file("signing-secrets.txt")
@@ -85,8 +85,8 @@ android {
         // API 23 keeps one installable build for Android 6.0-era TVs.
         minSdk = 23
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.1.9"
+        versionCode = 38
+        versionName = "0.1.9-SDK1.0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -152,8 +152,8 @@ android {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
-    if (patchedOpenhongguoAarFile != null) {
-        implementation(files(patchedOpenhongguoAarFile))
+    if (openhongguoAarFile != null) {
+        implementation(files(openhongguoAarFile))
     } else {
         // Only IDE sync/non-packaging tasks can use the Maven fallback.
         implementation(libs.openhongguo) { artifact { type = "aar" } }

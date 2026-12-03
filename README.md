@@ -1,6 +1,6 @@
 # 红果 TV Next
 
-> 当前开发版本：**v0.1.9**。新增老电视画面校准：界面缩放/位置与视频画面缩放/平移独立设置，支持遥控器微调、自动保存和分别恢复默认；v0.1.8 的三条播放诊断图与此前 SDK 修复继续保留。发布包以 [GitHub Releases](https://github.com/xiaobei206/hongguoTV-next/releases) 为准，CI/实机验收状态以对应记录为准。
+> 老电视兼容分支：**v0.1.9-SDK1.0.3**。以 v0.1.9 的电视端实现为基线，只升级 openhongguo SDK 至 v1.0.3；不带入后续播放器、预热或播放实验室改动。
 
 独立的新一代 Android TV 客户端。所有新版开发仅写入本仓库；旧版 [hongguoTV](https://github.com/xiaobei206/hongguoTV) 保持只读，手机/平板项目 [kaixinguo-android](https://github.com/xiaobei206/kaixinguo-android) 是核心架构参考。
 
@@ -37,22 +37,19 @@ v0.1.0 的正式签名 APK SHA-256：`11145b0b612765dfaef40b57e191d54a6342307105
 
 ## 构建
 
-需先编译固定版本的自维护 SDK。CI 按相同顺序执行；APK 打包不允许不带该 AAR。
+本分支使用 SDK v1.0.3 的正式 Android AAR。下载后必须先校验 SHA-256，再注入 Gradle；CI 使用相同资产与校验值。
 
 ```bash
 mkdir -p .build
-git clone https://github.com/xiaobei206/openhongguo .build/openhongguo
-git -C .build/openhongguo checkout 1e9334185a46033bcc4e3e30fc41f649958b1389
-python3 scripts/patch-openhongguo.py .build/openhongguo
-(cd .build/openhongguo && go test ./...)
-(cd .build/openhongguo/bindings/mobile/core && go test ./...)
-go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261011034528-197770444867
-export PATH="$(go env GOPATH)/bin:$PATH"
-gomobile init
-(cd .build/openhongguo/bindings/mobile && ./build.sh android)
+curl -fL --retry 3 \
+  https://github.com/xiaobei206/openhongguo/releases/download/v1.0.3/openhongguo-android.aar \
+  -o .build/openhongguo-android.aar
+echo '49d6b3ead15755836d846a2428f877d15e530b8a67514b20ae99e961a4090e10  .build/openhongguo-android.aar' | sha256sum -c -
 ./gradlew testDebugUnitTest lintDebug assembleDebug \
-  -PpatchedOpenhongguoAar="$PWD/.build/openhongguo/bindings/mobile/android/build/outputs/aar/openhongguo-release.aar"
+  -PopenhongguoAar="$PWD/.build/openhongguo-android.aar"
 ```
+
+`versionName` 为 `0.1.9-SDK1.0.3`，`versionCode` 为 38，以便覆盖仓库此前发布的 v0.1.36（versionCode 37）及更早版本。
 
 Windows 用户可在已配置相同 Go/NDK 环境的 WSL 中执行 SDK 构建；CI 使用相同脚本和 AAR 注入参数。
 
@@ -62,9 +59,10 @@ CI 将单元测试、Android Lint、Debug 构建分成独立步骤，并使用 G
 
 ## 播放 SDK 来源
 
-- 固定源码：`xiaobei206/openhongguo@1e9334185a46033bcc4e3e30fc41f649958b1389`。
-- `scripts/patch-openhongguo.py` 用于暴露不含敏感参数的 HTTP 状态、响应长度与接口路径，并保留当前 SDK 的播放回退逻辑。
-- CI 先运行 SDK 与 mobile core 的 Go 测试，再编译本地 AAR；不会把官方 Maven AAR 用作正式打包输入。
+- 版本：`xiaobei206/openhongguo@v1.0.3`。
+- 正式 Android AAR：`openhongguo-android.aar`，来自 [openhongguo v1.0.3 Release](https://github.com/xiaobei206/openhongguo/releases/tag/v1.0.3)。
+- SHA-256：`49d6b3ead15755836d846a2428f877d15e530b8a67514b20ae99e961a4090e10`。
+- 本分支直接使用已发布 AAR，不重新编译 Go SDK，不运行 v0.1.9 的旧版诊断补丁脚本；这样可确保实际进入 APK 的二进制与 SDK v1.0.3 Release 资产一致。
 
 ## ABI
 
