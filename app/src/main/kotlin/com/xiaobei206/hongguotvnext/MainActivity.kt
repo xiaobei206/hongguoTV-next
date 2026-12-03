@@ -1543,12 +1543,17 @@ private fun DiagnosticsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var transferState by remember { mutableStateOf("尚未发送诊断") }
-    val report = remember(model, model?.player?.state, covers) {
+    var resetConfirmOpen by remember { mutableStateOf(false) }
+    var resetInProgress by remember { mutableStateOf(false) }
+    var identityResetStatus by remember { mutableStateOf("尚未手动更换匿名设备") }
+    val report = remember(model, model?.player?.state, covers, identityResetStatus) {
         buildString {
             appendLine("红果 TV Next v${BuildConfig.VERSION_NAME}")
             appendLine("ApplicationId: ${BuildConfig.APPLICATION_ID}")
             appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")
             appendLine("播放状态: ${model?.player?.state}")
+            appendLine("匿名身份手动操作: $identityResetStatus")
+            appendLine("自动身份轮换: 已关闭（TV Next 仅允许用户显式更换）")
             appendLine("SDK 诊断: ${runCatching { com.xiaobei206.hongguotvnext.model.SdkDiagnostics.snapshot() }.getOrNull()}")
             appendLine("播放诊断: ${runCatching { PlaybackDiagnostics.snapshot() }.getOrNull()}")
             appendLine("封面诊断: ${covers?.diagnosticSummary() ?: "封面服务不可用"}")
@@ -1572,6 +1577,7 @@ private fun DiagnosticsScreen(
                 clipboard.setPrimaryClip(ClipData.newPlainText("hongguoTV-next-diagnostics", report))
                 Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
             })
+            TvActionButton("更换匿名设备", onClick = { resetConfirmOpen = true })
             TvActionButton("发送到开心果手机", onClick = {
                 scope.launch {
                     transferState = "正在搜索开心果手机并发送…"
@@ -1584,6 +1590,47 @@ private fun DiagnosticsScreen(
             })
             TvActionButton("返回", onClick = onBack)
         }
+    }
+
+    if (resetConfirmOpen) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!resetInProgress) resetConfirmOpen = false },
+            title = { Text("更换匿名设备") },
+            text = {
+                Text("将更换本电视的匿名身份。不会删除收藏、观看历史、播放进度、缓存或设置。注册失败时 SDK 会尝试恢复原身份；新身份也不保证一定能解决上游播放问题。")
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = !resetInProgress,
+                    onClick = {
+                        if (!resetInProgress) scope.launch {
+                            resetInProgress = true
+                            val result = runCatching {
+                                model?.catalog?.resetDevice() ?: error("SDK 尚未初始化")
+                            }
+                            com.xiaobei206.hongguotvnext.model.SdkDiagnostics.recordManualReset(result.isSuccess)
+                            identityResetStatus = result.fold(
+                                { "手动更换成功 · " + java.time.Instant.now().toString() },
+                                { "手动更换失败 · " + (it.message ?: it.javaClass.simpleName) },
+                            )
+                            resetInProgress = false
+                            resetConfirmOpen = false
+                            Toast.makeText(
+                                context,
+                                if (result.isSuccess) "匿名设备更换成功" else "更换失败：" + (result.exceptionOrNull()?.message ?: "未知错误"),
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
+                ) { Text(if (resetInProgress) "正在更换…" else "确认更换") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    enabled = !resetInProgress,
+                    onClick = { resetConfirmOpen = false },
+                ) { Text("取消") }
+            },
+        )
     }
 }
 
