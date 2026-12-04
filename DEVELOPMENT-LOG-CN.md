@@ -1,3 +1,12 @@
+## 2026-12-04：v0.1.43 openhongguo v1.0.7 全链路 CI 验证通过
+
+- 最终验证提交：`418e3781095bd62fefeb3bdc836ee39a001ebeb5`；Android CI Run [#47369638253](https://github.com/xiaobei206/hongguoTV-next/actions/runs/47369638253) 成功。
+- 自有 Core v1.0.7 精确 commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`：TV patch 保留空 HTTP 200 不刷新 MiniReel identity、110001 可刷新；Go SDK 和 mobile core 测试通过。
+- TV Next Kotlin 单测、Android Lint、测试 APK 构建、Universal APK 的三 ABI/JNI 检查、minSdk API 23 均通过。
+- 正式 Release APK 构建、项目固定证书 SHA-256 指纹比对、APK SHA-256 校验、正式 APK Artifact 上传均通过。固定证书 SHA-256：`ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34`。
+- 下一步使用 `release: prepare v0.1.43 final` marker commit 触发最终一次 CI；对应 CI 成功后 `.github/workflows/publish-v0.1.43.yml` 会从同一次 run 下载已验证的正式签名 APK 并发布 Release。
+- 真实电视播放/硬件解码/长时间运行仍须实机验收，CI 只证明自动化覆盖范围。
+
 ## 2026-12-04：v0.1.43 / openhongguo v1.0.7
 
 - Go SDK/AAR 从 v1.0.6 固定升级到自有 v1.0.7 commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`。
