@@ -1,5 +1,15 @@
 ## 2026-12-04：v0.1.40 诊断中心与左侧菜单适配
 
+## 2026-12-04：v0.1.42 设置页手动更新
+
+- 明确检查 v0.1.41：既有更新/安装代码仅用于诊断，不包含真正的更新器。
+- 设置页新增手动 GitHub Releases 最新正式版检查；比较语义版本，不弹出后台通知、不在启动时检查。
+- 下载仅使用本项目 Universal 正式签名 APK；下载后按 Release 的 SHA-256 清单校验，不匹配拒绝安装。
+- 使用 AndroidX FileProvider 分享私有 APK 文件给系统安装器；Android 8+ 未知来源授权不足时引导到逐应用授权页面。
+- 安装流程始终交由系统安装器，用户确认；不尝试绕过平台安装确认或静默安装。
+- 目标版本 0.1.42 / versionCode 43，最终标记提交后由 Android CI 和正式发布工作流验证。
+
+
 ## 2026-12-04：v0.1.41 诊断页 TV 焦点导航修复
 
 - 对照 `TvPlaybackLabScreen.kt`、`DisplayCalibrationScreen.kt` 与 `DiagnosticsScreen.kt`。

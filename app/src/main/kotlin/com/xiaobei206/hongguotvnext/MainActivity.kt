@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1593,8 +1594,85 @@ private fun SettingsScreen(
     onOpenPlaybackLab: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var downloadedUpdate by remember { mutableStateOf<File?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableIntStateOf(0) }
+    var updateStatus by remember { mutableStateOf("尚未检查更新") }
+
+    fun checkForUpdates() {
+        if (updateBusy) return
+        updateBusy = true
+        updateStatus = "正在查询 GitHub 最新正式版…"
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    AppUpdateManager.checkLatest(BuildConfig.VERSION_NAME)
+                }
+            }
+            result.onSuccess { info ->
+                updateInfo = info.takeIf { it.updateAvailable }
+                downloadedUpdate = null
+                updateProgress = 0
+                updateStatus = if (info.updateAvailable) {
+                    "发现新版本 v${info.version}；查看下方更新操作"
+                } else {
+                    "当前已是最新正式版 v${BuildConfig.VERSION_NAME}"
+                }
+            }.onFailure { error ->
+                updateInfo = null
+                updateStatus = "检查失败：${error.message ?: error.javaClass.simpleName}"
+            }
+            updateBusy = false
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = updateInfo ?: return
+        if (updateBusy || downloadedUpdate != null) return
+        updateBusy = true
+        updateProgress = 0
+        updateStatus = "准备下载 v${info.version}…"
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    AppUpdateManager.downloadAndVerify(context, info) { progress ->
+                        scope.launch {
+                            updateProgress = progress
+                            updateStatus = "正在下载 v${info.version} · $progress%"
+                        }
+                    }
+                }
+            }
+            result.onSuccess { file ->
+                downloadedUpdate = file
+                updateProgress = 100
+                updateStatus = "下载完成，SHA-256 校验通过；点击下方打开系统安装器"
+            }.onFailure { error ->
+                updateStatus = "下载失败：${error.message ?: error.javaClass.simpleName}"
+            }
+            updateBusy = false
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val file = downloadedUpdate ?: return
+        val result = runCatching { AppUpdateManager.startInstaller(context, file) }
+        result.onSuccess { launchResult ->
+            updateStatus = when (launchResult) {
+                UpdateInstallResult.INSTALLER_OPENED -> "已打开 Android 系统安装器，请核对应用并确认安装"
+                UpdateInstallResult.INSTALL_PERMISSION_SETTINGS_OPENED ->
+                    "已打开本应用的未知来源安装授权；允许后返回设置，再点击安装更新"
+            }
+        }.onFailure { error ->
+            updateStatus = "无法启动系统安装器：${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
     Column(
-        Modifier.fillMaxSize().background(TvBackground).padding(34.dp),
+        Modifier.fillMaxSize().background(TvBackground).verticalScroll(rememberScrollState()).padding(34.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(
@@ -1636,6 +1714,47 @@ private fun SettingsScreen(
         )
 
         SettingsActionRow(
+            title = "检查应用更新",
+            description = if (updateBusy && updateInfo == null) "正在连接 GitHub，读取最新正式版本…" else
+                "手动检查 GitHub 正式版；不会自动下载或安装",
+            onClick = ::checkForUpdates
+        )
+        updateInfo?.let { info ->
+            val localApk = downloadedUpdate
+            SettingsActionRow(
+                title = when {
+                    updateBusy -> "正在下载 v${info.version} · $updateProgress%"
+                    localApk != null -> "安装更新 v${info.version}"
+                    else -> "下载更新 v${info.version}"
+                },
+                description = when {
+                    updateBusy -> updateStatus
+                    localApk != null -> "APK 已下载并通过 SHA-256 校验；点击后由 Android 安装器确认"
+                    else -> "下载正式签名 Universal APK，并校验 SHA-256"
+                },
+                onClick = {
+                    when {
+                        updateBusy -> Unit
+                        localApk != null -> installDownloadedUpdate()
+                        else -> downloadUpdate()
+                    }
+                }
+            )
+            if (info.releaseNotes.isNotBlank()) {
+                Text(
+                    info.releaseNotes.take(320),
+                    color = TvMuted,
+                    fontSize = 13.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (updateStatus != "尚未检查更新") {
+            Text(updateStatus, color = TvAccent, fontSize = 14.sp)
+        }
+
+        SettingsActionRow(
             title = "恢复所有画面设置默认",
             description = "界面和视频都恢复到 100%，四条边扩展值清零",
             onClick = {
@@ -1643,13 +1762,14 @@ private fun SettingsScreen(
             }
         )
 
-        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(4.dp))
         Text(
             "界面：${calibration.interfaceScalePercent}%  ·  视频：${calibration.videoScalePercent}%  ·  设置自动保存在本机",
             fontSize = 15.sp,
             color = TvMuted
         )
         Text("版本：${BuildConfig.VERSION_NAME}  ·  应用 ID：${BuildConfig.APPLICATION_ID}", fontSize = 13.sp, color = TvMuted)
+        Text("更新仅由用户手动检查、下载并确认安装；没有后台自动更新。", fontSize = 12.sp, color = TvMuted)
     }
 }
 
