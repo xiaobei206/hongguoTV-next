@@ -1,3 +1,12 @@
+## [0.1.43] - 2026-12-04
+
+### openhongguo v1.0.7：MiniReel 独立播放身份（保留 TV 空响应策略）
+- Android Release 固定使用自有 `openhongguo v1.0.7`（commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`），从该精确 commit 构建并校验 AAR。
+- 诊断补丁基于已通过开心果 Android CI 的结构化 v1.0.7 patch，并保留 TV Next 的 VLC pipe 竞态压力测试。
+- TV Next 专用适配：MiniReel 播放身份只在播放业务码 110001 时刷新；空 HTTP 200 不刷新独立 MiniReel 身份。新增 Go 回归测试锁定该行为；shared profile 的 `deviceResets=0` 继续不变。
+- 保留电视焦点导航、播放器、CENC/Media3、收藏、历史、播放进度、手机接力和独立 applicationId。
+- Android CI 需通过 Go SDK/mobile-core、App 单测、Lint、ABI/JNI、Universal APK、正式签名证书与 SHA-256 校验；电视实机播放仍需验收。
+
 ## [0.1.42] - 2026-12-04
 
 - 设置页新增手动检查 GitHub 最新正式 Release，区分“已是最新版本”和“发现新版本”。

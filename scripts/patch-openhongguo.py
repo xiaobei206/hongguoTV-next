@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply hongguoTV-next's Android diagnostics extension to compatible openhongguo source.
+"""Apply Kaixinguo's Android diagnostics extension to compatible openhongguo source.
 
 The original upstream repository remains untouched. CI checks out the configured
 SDK fork/ref, applies this audited patch, runs Go/Kotlin tests, and builds the
@@ -19,6 +19,18 @@ def replace_once(path: str, old: str, new: str) -> None:
     if count != 1:
         raise SystemExit(f"{path}: expected exactly one patch target, found {count}")
     file.write_text(source.replace(old, new, 1), encoding="utf-8")
+
+def replace_if_present_once(path: str, old: str, new: str) -> None:
+    """Apply a fixture-only compatibility tweak when older SDK text still exists."""
+    file = ROOT / path
+    source = file.read_text(encoding="utf-8")
+    count = source.count(old)
+    if count == 0:
+        return  # Newer upstream already carries the fixture detail.
+    if count != 1:
+        raise SystemExit(f"{path}: expected zero or one optional patch target, found {count}")
+    file.write_text(source.replace(old, new, 1), encoding="utf-8")
+
 
 replace_once(
     "sdk/errors.go",
@@ -689,6 +701,104 @@ func guestReady""",
 )
 
 replace_once(
+    "sdk/media.go",
+    """		c.ensurePlaybackDeviceActivated(ctx, p)
+		if err := ctx.Err(); err != nil {""",
+    """		c.ensurePlaybackDeviceActivated(ctx, p)
+		if c.logger != nil {
+			c.logger.Printf("catalog profile: %s", profileDiagnostic(p))
+		}
+		if err := ctx.Err(); err != nil {""",
+)
+
+
+replace_once(
+    "sdk/media.go",
+    """			p = refreshed
+			miniGeneration = generation""",
+    """			p = refreshed
+			if c.logger != nil {
+				c.logger.Printf("active playback profile refreshed: %s", profileDiagnostic(p))
+			}
+			miniGeneration = generation""",
+)
+
+replace_once(
+    "sdk/media.go",
+    """		p = playbackProfile
+		refreshMiniReelRoute := func(route string, call func() (*model.Playback, error)) (*model.Playback, error) {""",
+    """		p = playbackProfile
+		if c.logger != nil {
+			c.logger.Printf("active playback profile: %s", profileDiagnostic(p))
+		}
+		refreshMiniReelRoute := func(route string, call func() (*model.Playback, error)) (*model.Playback, error) {""",
+)
+replace_if_present_once(
+    "sdk/media.go",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ticket := c.clock().UnixMilli()
+		query, headers, err := c.playbackSigner.Sign(""",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if c.logger != nil {
+			c.logger.Printf("playback V5 attempt path=%s attempt=%d/2", path, attempt+1)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ticket := c.clock().UnixMilli()
+		query, headers, err := c.playbackSigner.Sign(""",
+)
+
+replace_if_present_once(
+    "sdk/media.go",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		query, headers, err := c.playbackSigner.Sign(""",
+    """	for attempt := 0; attempt < 2; attempt++ {
+		if c.logger != nil {
+			c.logger.Printf("playback V5 attempt path=%s attempt=%d/2", path, attempt+1)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		query, headers, err := c.playbackSigner.Sign(""",
+)
+
+replace_once(
+    "sdk/media.go",
+    """		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+query, headers, body)
+		if ctxErr := ctx.Err(); ctxErr != nil {""",
+    """		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+query, headers, body)
+		if err != nil && c.logger != nil {
+			c.logger.Printf("playback V5 attempt path=%s attempt=%d/2 failed: %v", path, attempt+1, err)
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {""",
+)
+
+
+
+replace_once(
+    "sdk/media.go",
+    """							query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
+							raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
+							if ctxErr := ctx.Err(); ctxErr != nil {""",
+    """							query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
+							if c.logger != nil {
+								c.logger.Printf("playback legacy fallback attempt")
+							}
+							raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
+							if legacyErr != nil && c.logger != nil {
+								c.logger.Printf("playback legacy fallback failed: %v", legacyErr)
+							}
+							if ctxErr := ctx.Err(); ctxErr != nil {""",
+)
+
+replace_once(
     "sdk/reset.go",
     """func (c *Client) resetDevice(ctx context.Context) error {
 	if c.profileStore == nil {
@@ -719,6 +829,8 @@ replace_once(
 		}
 		return err
 	}
+	// The independent playback identity may have been rejected too; do not reuse it after rotating the catalog profile.
+	c.invalidateMiniReelIdentity()
 	return nil
 }""",
     """func (c *Client) resetDevice(ctx context.Context) error {
@@ -758,6 +870,7 @@ replace_once(
 		}
 		return err
 	}
+	c.invalidateMiniReelIdentity()
 	after, loadErr := c.profileStore.Load(ctx)
 	if loadErr == nil && c.logger != nil {
 		c.logger.Printf("anonymous profile after reset: %s", profileDiagnostic(after))
@@ -766,56 +879,8 @@ replace_once(
 }""",
 )
 
-replace_once(
-    "sdk/media.go",
-    """		c.ensurePlaybackDeviceActivated(ctx, p)
-		if err := ctx.Err(); err != nil {""",
-    """		c.ensurePlaybackDeviceActivated(ctx, p)
-		if c.logger != nil {
-			c.logger.Printf("playback profile: %s", profileDiagnostic(p))
-		}
-		if err := ctx.Err(); err != nil {""",
-)
-
-replace_once(
-    "sdk/media.go",
-    """func (c *Client) resolvePlaybackV5Route(ctx context.Context, p *DeviceProfile, path string, body []byte) ([]byte, error) {
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := ctx.Err(); err != nil {""",
-    """func (c *Client) resolvePlaybackV5Route(ctx context.Context, p *DeviceProfile, path string, body []byte) ([]byte, error) {
-	for attempt := 0; attempt < 2; attempt++ {
-		if c.logger != nil {
-			c.logger.Printf("playback V5 attempt %d/2 path=%s", attempt+1, path)
-		}
-		if err := ctx.Err(); err != nil {""",
-)
-
-replace_once(
-    "sdk/media.go",
-    """		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+query, headers, body)
-		if ctxErr := ctx.Err(); ctxErr != nil {""",
-    """		raw, _, err := c.doRaw(ctx, "POST", c.apiOrigin+path+"?"+query, headers, body)
-		if err != nil && c.logger != nil {
-			c.logger.Printf("playback V5 attempt %d/2 failed: %v", attempt+1, err)
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {""",
-)
 
 
-
-replace_once(
-    "sdk/media.go",
-    """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
-				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)""",
-    """				query, headers := sign.SignPlaybackPOST(protocol.PathPlayback, protocol.DeviceQueryPairs(c.identity(p)), ticket, p.DeviceID, protocol.VersionName, legacyBody, nil)
-				if c.logger != nil {
-					c.logger.Printf("playback legacy attempt")
-				}
-				raw, _, legacyErr := c.doRaw(ctx, "POST", c.apiOrigin+protocol.PathPlayback+"?"+query, anonymousHeaders(c, p, ticket, headers), legacyBody)
-				if legacyErr != nil && c.logger != nil {
-					c.logger.Printf("playback legacy attempt failed: %v", legacyErr)
-				}""",
-)
 
 with (ROOT / "sdk/profile_diagnostic_test.go").open("w", encoding="utf-8") as f:
     f.write("""package sdk
@@ -877,8 +942,8 @@ func TestProfileDiagnosticIsComparableWithoutExposingIdentifiers(t *testing.T) {
 
 
 # Empty HTTP 2xx playback bodies remain ambiguous on TV and must not rotate
-# the profile. Keep the new shared-SDK 110001 recovery, but restrict it to
-# playback requests and preserve explicit DEVICE_REJECTED handling everywhere.
+# the profile. Keep explicit DEVICE_REJECTED handling and allow only the
+# observed playback business code 110001 to rotate a profile.
 replace_once(
     "sdk/reset.go",
     """func needsFreshDevice(err error, playback bool) bool {
@@ -905,8 +970,8 @@ replace_once(
 	if !playback {
 		return false
 	}
-	// TV deliberately does not rotate on an empty HTTP 2xx body; keep that
-	// behavior while accepting the explicitly observed playback business code.
+	// TV intentionally does not rotate on empty HTTP 2xx bodies; only the
+	// explicit playback business code 110001 triggers this recovery.
 	var code *CodeError
 	return errors.As(err, &code) && code.Code == 110001
 }""",
@@ -960,15 +1025,6 @@ replace_function(
 }""",
 )
 
-# playPipe can receive player EOF just before the goroutine running
-# ff.Wait publishes its result. Avoid classifying that scheduling race as
-# a user stop; also stress the VLC pipe regression test after patching.
-
-replace_function(
-    "internal/media/play_test.go",
-    "TestPlayPipesDecryptedStreamIntoVLC",
-    "func TestPlayPipesDecryptedStreamIntoVLC(t *testing.T) {\n\t// Repeat the tiny pipe playback to exercise the completion-signal race.\n\tfor attempt := 0; attempt < 25; attempt++ {\n\t\tl, dir := streamLauncher(t, \"vlc\", recordArgs+\"printf 'clear-ts'\\n\", `cat > \"$(dirname \"$0\")/played\"`+\"\\n\")\n\t\tkey := strings.Repeat(\"0123456789abcdef\", 2)\n\t\tif _, err := l.Play(context.Background(), Request{URL: \"https://media.invalid/drm.mp4\", Key: key, Player: \"vlc\", StartSeconds: 9}); err != nil {\n\t\t\tt.Fatalf(\"attempt %d: %v\", attempt+1, err)\n\t\t}\n\t\tplayed, err := os.ReadFile(filepath.Join(dir, \"played\"))\n\t\tif err != nil {\n\t\t\tt.Fatalf(\"attempt %d: reading player output: %v\", attempt+1, err)\n\t\t}\n\t\tif string(played) != \"clear-ts\" {\n\t\t\tt.Fatalf(\"attempt %d: player read %q\", attempt+1, played)\n\t\t}\n\t\targs := readArgs(t, dir, \"ffmpeg\")\n\t\tfor _, want := range []string{\"-ss\\n9\\n-decryption_key\\n\" + key, \"mpegts\\npipe:1\"} {\n\t\t\tif !strings.Contains(args, want) {\n\t\t\t\tt.Fatalf(\"attempt %d: missing %q in ffmpeg args:\\n%s\", attempt+1, want, args)\n\t\t\t}\n\t\t}\n\t}\n}",
-)
 replace_function(
     "sdk/reset_test.go",
     "TestConcurrentFailuresRegisterOneDevice",
@@ -1001,6 +1057,12 @@ replace_function(
 }""",
 )
 
+replace_if_present_once(
+    "internal/protocol/parse_test.go",
+    """"series_title":"Fixture Lantern Court"}""",
+    """"series_title":"Fixture Lantern Court","series_cover":"https://media.invalid/search-cover.jpg"}""",
+)
+
 for path in (
     "sdk/errors.go",
     "sdk/device.go",
@@ -1012,9 +1074,82 @@ for path in (
     "sdk/catalog_test.go",
     "bindings/internal/dispatch/dispatch.go",
     "bindings/internal/dispatch/dispatch_test.go",
-    "internal/media/play.go",
-    "internal/media/play_test.go",
 ):
     subprocess.run(["gofmt", "-w", str(ROOT / path)], check=True)
 
 print("Patched openhongguo source with structured HTTP/business and anonymous-profile diagnostics.")
+
+
+# TV-specific: an empty HTTP 2xx playback response is ambiguous and must not
+# rotate the independent MiniReel profile. Keep the new SDK's explicit 110001
+# recovery, while leaving the shared catalog profile and IndexedDB untouched.
+replace_once(
+    "sdk/mini_reel.go",
+    """func shouldRefreshMiniReel(err error) bool {
+	if errors.Is(err, ErrAnonymousLimited) {
+		return true
+	}
+	var code *CodeError
+	return errors.As(err, &code) && code.Code == 110001
+}""",
+    """func shouldRefreshMiniReel(err error) bool {
+	var code *CodeError
+	return errors.As(err, &code) && code.Code == 110001
+}""",
+)
+
+replace_function(
+    "sdk/mini_reel_route_test.go",
+    "TestMiniReelRefreshesIdentityAndRetriesCurrentRouteAfterEmptyResponse",
+    """func TestMiniReelEmptyResponseDoesNotRefreshIdentity(t *testing.T) {
+	f := &miniReelPlaybackFixture{mode: miniReelRouteEmptySingle}
+	client := newMiniReelRouteClient(t, f, 0)
+
+	_, err := client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})
+	if err == nil {
+		t.Fatal("expected empty playback response to remain an error")
+	}
+	normalRegs, miniRegs, _, single, _, _, _ := f.snapshot()
+	if normalRegs != 1 || miniRegs != 1 {
+		t.Fatalf("empty response rotated an identity: normal/MiniReel registrations = %d/%d, want 1/1", normalRegs, miniRegs)
+	}
+	if single != 1 {
+		t.Fatalf("single route calls = %d, want 1", single)
+	}
+}""",
+)
+
+# Keep the TV's VLC pipe scheduling regression test. Core v1.0.7 already
+# contains the bounded ffmpeg completion wait in play.go; repeat the test to
+# ensure end-of-stream is not mistaken for a user stop on fast local players.
+replace_function(
+    "internal/media/play_test.go",
+    "TestPlayPipesDecryptedStreamIntoVLC",
+    """func TestPlayPipesDecryptedStreamIntoVLC(t *testing.T) {
+	for attempt := 0; attempt < 25; attempt++ {
+		l, dir := streamLauncher(t, "vlc", recordArgs+"printf 'clear-ts'\\n", \`cat > "$(dirname "$0")/played"\`+"\\n")
+		key := strings.Repeat("0123456789abcdef", 2)
+		if _, err := l.Play(context.Background(), Request{URL: "https://media.invalid/drm.mp4", Key: key, Player: "vlc", StartSeconds: 9}); err != nil {
+			t.Fatalf("attempt %d: %v", attempt+1, err)
+		}
+		played, err := os.ReadFile(filepath.Join(dir, "played"))
+		if err != nil {
+			t.Fatalf("attempt %d: reading player output: %v", attempt+1, err)
+		}
+		if string(played) != "clear-ts" {
+			t.Fatalf("attempt %d: player read %q", attempt+1, played)
+		}
+		args := readArgs(t, dir, "ffmpeg")
+		for _, want := range []string{"-ss\\n9\\n-decryption_key\\n" + key, "mpegts\\npipe:1"} {
+			if !strings.Contains(args, want) {
+				t.Fatalf("attempt %d: missing %q in ffmpeg args:\\n%s", attempt+1, want, args)
+			}
+		}
+	}
+}""",
+)
+
+for path in ("sdk/mini_reel.go", "sdk/mini_reel_route_test.go", "internal/media/play_test.go"):
+    subprocess.run(["gofmt", "-w", str(ROOT / path)], check=True)
+
+print("Applied TV Next v1.0.7 policy: empty HTTP 200 does not rotate MiniReel identity; 110001 refresh and VLC pipe stress test remain.")

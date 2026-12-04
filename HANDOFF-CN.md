@@ -1,4 +1,11 @@
-# 项目交接索引
+# 红果 TV Next 当前交接状态
+
+### 2026-12-04 · v0.1.43 / openhongguo v1.0.7（升级候选）
+
+- Android AAR 固定从自有 Core commit `d4080728a1ee077ac776314e3a33b9d9b39b1146` 构建；诊断补丁以已通过开心果 CI 的 v1.0.7 版本为基线，并保留 TV Next 的 VLC pipe 压力回归测试。
+- 新增 TV Next 专用 MiniReel 策略：空 HTTP 200 不刷新独立播放身份；播放业务码 110001 仍刷新 MiniReel 身份。共享目录身份仍保持 deviceResets=0，不调用 ResetDevice 自动重置。
+- 版本目标为 0.1.43 / versionCode 44；保留 applicationId、正式证书、Android 6 / API 23、Universal APK 和所有本地用户数据。
+- 发布门禁：Android CI 必须通过 Go SDK/mobile-core、App 单测、Lint、ABI/JNI、APK 构建、正式签名证书与 SHA-256；随后由 v0.1.43 专用 workflow 检查同一次 CI Artifact 并发布。真机播放仍需在目标电视验收。
 
 ## 2026-12-04：v0.1.42 设置页手动更新（当前待发布）
 

@@ -1,3 +1,11 @@
+## 2026-12-04：v0.1.43 / openhongguo v1.0.7
+
+- Go SDK/AAR 从 v1.0.6 固定升级到自有 v1.0.7 commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`。
+- 采用已通过开心果 Android CI 的 v1.0.7 结构化诊断补丁作为基础，保留 TV Next 专有 VLC pipe 竞态压力测试。
+- TV Next 专用补丁将 MiniReel 空响应身份刷新限制为仅显式播放业务码 110001；新增 Go 测试确保空 HTTP 200 不刷新 MiniReel 身份，110001 原有身份刷新测试保留。
+- shared profile 的 deviceResets=0 不变；不自动重置本地 IndexedDB/片库身份。版本升为 0.1.43 / versionCode 44。
+- Android CI、正式签名 Release 和目标电视实机播放结果待本轮执行后补录。
+
 ## 2026-12-04：v0.1.40 诊断中心与左侧菜单适配
 
 ## 2026-12-04：v0.1.42 设置页手动更新

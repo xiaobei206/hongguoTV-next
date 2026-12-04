@@ -1,10 +1,17 @@
+## v0.1.43 · openhongguo v1.0.7
+
+- 固定升级到自有 `openhongguo v1.0.7`（commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`），Android AAR 从该 commit 构建。
+- 接入独立 MiniReel 播放身份与两小时缓存；TV Next 专用补丁继续禁止空 HTTP 200 刷新 MiniReel 身份，保留播放业务码 110001 刷新。
+- 共享片库身份仍由 `deviceResets=0` 保护，不因普通播放错误自动 ResetDevice；保留本地收藏、历史、进度、设置及手动换身份失败回滚。
+- 保留 Android 6 / API 23、Universal APK、Media3/CENC、遥控器、局域网接力和现有播放器管道回归测试。
+
 # 红果 TV Next
 
-> 当前开发版本：**v0.1.42**。设置页新增手动检查 GitHub 正式更新、SHA-256 校验下载与系统安装器确认；无后台自动更新。修复诊断页遥控器焦点导航和高亮；分类卡片、筛选、操作按钮使用统一的 TV 焦点样式，日志区域支持方向键滚动。新增按需 DEBUG 诊断中心：应用/SDK/数据、播放、更新/安装三类独立开关，分类独立限额存储、统一时间线查看、复制和手机推送；全部关闭时不进行额外日志采集或播放采样。主页导航适配紧凑逻辑高度，菜单不再挤压或丢失。
+> 当前开发版本：**v0.1.43**。设置页新增手动检查 GitHub 正式更新、SHA-256 校验下载与系统安装器确认；无后台自动更新。修复诊断页遥控器焦点导航和高亮；分类卡片、筛选、操作按钮使用统一的 TV 焦点样式，日志区域支持方向键滚动。新增按需 DEBUG 诊断中心：应用/SDK/数据、播放、更新/安装三类独立开关，分类独立限额存储、统一时间线查看、复制和手机推送；全部关闭时不进行额外日志采集或播放采样。主页导航适配紧凑逻辑高度，菜单不再挤压或丢失。
 
 独立的新一代 Android TV 客户端。所有新版开发仅写入本仓库；旧版 [hongguoTV](https://github.com/xiaobei206/hongguoTV) 保持只读，手机/平板项目 [kaixinguo-android](https://github.com/xiaobei206/kaixinguo-android) 是核心架构参考。
 
-## v0.1.42 设置页手动更新
+## v0.1.43 设置页手动更新
 
 - 设置页增加“检查应用更新”，手动查询 GitHub 最新正式 Release；当前版本已是最新时明确提示。
 - 发现新版本后可下载 Universal 正式签名 APK，并按同一 Release 的 SHA-256 清单校验；校验不匹配会删除临时文件并拒绝安装。
@@ -62,7 +69,7 @@
 
 ## 当前验证状态
 
-当前开发版本为 v0.1.42；正式构建与发布状态以最新 GitHub Actions 和 Release 为准。系统启动页使用从原始 tv_icon_launcher.webp 生成的 tv_splash_icon.png：保留原图完整画布与果子位置，只将边缘连通的近黑色背景变透明，不缩放、不裁边、不重画。原始应用启动器图标和主页 LOGO 不变。Gradle 会在 preBuild 前生成该资源；需要 Python 3 和 Pillow（安装命令：python3 -m pip install Pillow）。启动效果仍需在目标模拟器/电视确认。
+当前开发版本为 v0.1.43；正式构建与发布状态以最新 GitHub Actions 和 Release 为准。系统启动页使用从原始 tv_icon_launcher.webp 生成的 tv_splash_icon.png：保留原图完整画布与果子位置，只将边缘连通的近黑色背景变透明，不缩放、不裁边、不重画。原始应用启动器图标和主页 LOGO 不变。Gradle 会在 preBuild 前生成该资源；需要 Python 3 和 Pillow（安装命令：python3 -m pip install Pillow）。启动效果仍需在目标模拟器/电视确认。
 
 v0.1.3 的播放空响应修复已通过 Android CI 并正式发布；SDK 空响应回退的目标电视实播仍需在设备上验证。不能把 CI 构建成功等同于特定电视的硬件解码或播放成功。
 
