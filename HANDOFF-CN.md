@@ -1,13 +1,15 @@
 # 红果 TV Next 当前交接状态
 
-### 2026-12-04 · v0.1.43 / openhongguo v1.0.7（Android CI 全绿，正式 Release 门禁中）
+### 2026-12-04 · v0.1.43 / openhongguo v1.0.7（正式 Release 已发布）
 
 - 正式版本目标 `0.1.43` / `versionCode 44`；SDK 固定自有 Core `v1.0.7` commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`。
 - TV Next 专用 MiniReel 策略：空 HTTP 200 不刷新独立播放身份；明确播放业务码 110001 仍刷新独立 MiniReel 身份。共享片库身份保持 `deviceResets=0`；不自动 ResetDevice，不触碰 IndexedDB 收藏/历史/播放进度。
 - 保留 TV Next VLC pipe 竞态压力测试；修正 Python patch 生成 Go 测试字符串时的反引号转义。
 - Android CI Run [#47369638253](https://github.com/xiaobei206/hongguoTV-next/actions/runs/47369638253) 全部通过：Go Core/AAR、Kotlin 单测、Android Lint、测试 APK、x86_64/arm64-v8a/armeabi-v7a 与 libgojni、minSdk API 23、正式签名 APK、证书 SHA-256 指纹及 APK SHA-256。
 - 正式签名证书仍为项目固定指纹 `ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34`；正式 APK 与 SHA 清单已上传到该成功 CI 的 `hongguoTV-next-v0.1.43-formal-release` Artifact。
-- 当前提交之后会以准确提交信息 `release: prepare v0.1.43 final` 再触发一次 Android CI；只有这次 marker 对应 CI 成功且仍为 main 最新提交时，专用 workflow 才发布 `v0.1.43` 正式 Release。
+- Android CI Run [#47372433603](https://github.com/xiaobei206/hongguoTV-next/actions/runs/47372433603) 全绿；正式发布 workflow Run [#47373113195](https://github.com/xiaobei206/hongguoTV-next/actions/runs/47373113195) 成功，已正式发布 [红果 TV Next v0.1.43](https://github.com/xiaobei206/hongguoTV-next/releases/tag/v0.1.43)。
+- APK：[Universal 正式签名包](https://github.com/xiaobei206/hongguoTV-next/releases/download/v0.1.43/hongguoTV-next-v0.1.43-universal-release-signed.apk)；[SHA-256](https://github.com/xiaobei206/hongguoTV-next/releases/download/v0.1.43/hongguoTV-next-v0.1.43-RELEASE-SHA256SUMS.txt)；[证书信息](https://github.com/xiaobei206/hongguoTV-next/releases/download/v0.1.43/hongguoTV-next-v0.1.43-release-certificate.txt)。正式证书指纹与项目固定证书一致。
+- 目标电视实机首播、切集、硬解码与长时间运行仍需验收。
 - 真机电视首播、切集、硬件解码、长时间运行及 OTA 安装仍需目标设备验收；CI 通过不等同于实机播放验收。
 
 # 红果 TV Next 当前交接状态
