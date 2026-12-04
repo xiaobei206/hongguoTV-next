@@ -106,7 +106,7 @@ class StreamSource(
                 playbackDebugLog { "stream: ${Uri.parse(source).host}: $e" }
                 last = e
             } catch (e: RuntimeException) {
-                debugLog { "stream: ${Uri.parse(source).host}: $e" }
+                playbackDebugLog { "stream: ${Uri.parse(source).host}: $e" }
                 last = IOException(e)
             }
         }
