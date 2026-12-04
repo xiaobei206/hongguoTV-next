@@ -1127,7 +1127,7 @@ replace_function(
     "TestPlayPipesDecryptedStreamIntoVLC",
     """func TestPlayPipesDecryptedStreamIntoVLC(t *testing.T) {
 	for attempt := 0; attempt < 25; attempt++ {
-		l, dir := streamLauncher(t, "vlc", recordArgs+"printf 'clear-ts'\\n", \`cat > "$(dirname "$0")/played"\`+"\\n")
+        l, dir := streamLauncher(t, "vlc", recordArgs+"printf 'clear-ts'\\n", "cat > \\"$(dirname \\"$0\\")/played\\"\\n")
 		key := strings.Repeat("0123456789abcdef", 2)
 		if _, err := l.Play(context.Background(), Request{URL: "https://media.invalid/drm.mp4", Key: key, Player: "vlc", StartSeconds: 9}); err != nil {
 			t.Fatalf("attempt %d: %v", attempt+1, err)
