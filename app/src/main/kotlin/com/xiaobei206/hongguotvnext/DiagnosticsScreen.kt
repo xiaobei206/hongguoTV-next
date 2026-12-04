@@ -1,0 +1,547 @@
+package com.xiaobei206.hongguotvnext
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.UserManager
+import android.provider.Settings
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.xiaobei206.hongguotvnext.covers.CoverStore
+import com.xiaobei206.hongguotvnext.model.AppModel
+import com.xiaobei206.hongguotvnext.model.SdkDiagnostics
+import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+@Composable
+fun DiagnosticsScreen(
+    model: AppModel?,
+    covers: CoverStore?,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var appDataEnabled by remember { mutableStateOf(DebugCenter.isEnabled(DebugCategory.APP_DATA)) }
+    var playbackEnabled by remember { mutableStateOf(DebugCenter.isEnabled(DebugCategory.PLAYBACK)) }
+    var updateInstallEnabled by remember { mutableStateOf(DebugCenter.isEnabled(DebugCategory.UPDATE_INSTALL)) }
+    var selectedFilter by remember { mutableStateOf<DebugCategory?>(null) }
+    var logLines by remember { mutableStateOf(emptyList<String>()) }
+    var categoryCounts by remember { mutableStateOf(emptyMap<DebugCategory, Int>()) }
+    var transferState by remember { mutableStateOf("诊断报告尚未发送") }
+    var installCheckSummary by remember { mutableStateOf("尚未执行更新安装专项检测") }
+    var resetStatus by remember { mutableStateOf("尚未手动更换匿名设备") }
+    var clearConfirmOpen by remember { mutableStateOf(false) }
+    var resetConfirmOpen by remember { mutableStateOf(false) }
+    var resetInProgress by remember { mutableStateOf(false) }
+
+    val enabledCategories = buildSet {
+        if (appDataEnabled) add(DebugCategory.APP_DATA)
+        if (playbackEnabled) add(DebugCategory.PLAYBACK)
+        if (updateInstallEnabled) add(DebugCategory.UPDATE_INSTALL)
+    }
+    val visibleLogs = remember(logLines, selectedFilter) {
+        selectedFilter?.let { category -> logLines.filter { it.contains("[${category.title}]") } } ?: logLines
+    }
+
+    fun refreshLogs() {
+        scope.launch {
+            val latest = withContext(Dispatchers.IO) { DebugCenter.readLogs() }
+            logLines = latest
+            categoryCounts = DebugCenter.logCounts()
+        }
+    }
+
+    fun buildSnapshot(): String = buildDeviceSnapshot(
+        context = context,
+        model = model,
+        covers = covers,
+        installCheckSummary = installCheckSummary,
+        resetStatus = resetStatus,
+        includePlayback = DebugCategory.PLAYBACK in enabledCategories,
+    )
+
+    fun makeReport(snapshot: String, selected: Set<DebugCategory>): String =
+        DebugCenter.buildReport(snapshot, selected)
+
+    LaunchedEffect(Unit) { refreshLogs() }
+
+    fun copyReport() {
+        val snapshot = buildSnapshot()
+        val selected = enabledCategories.toSet()
+        scope.launch {
+            transferState = "正在整理诊断报告…"
+            val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("hongguoTV-next-diagnostics", report))
+            transferState = "报告已复制 · ${report.toByteArray(Charsets.UTF_8).size / 1024} KiB"
+            Toast.makeText(context, "诊断报告已复制", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun sendReport() {
+        val snapshot = buildSnapshot()
+        val selected = enabledCategories.toSet()
+        scope.launch {
+            transferState = "正在整理报告并搜索开心果手机…"
+            val result = runCatching {
+                val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
+                PhoneDiagnosticClient.sendToAll(context, report)
+            }
+            transferState = result.fold(
+                { "发现 ${it.found} 台手机，成功发送 ${it.delivered} 台；失败：${it.failures.joinToString().ifBlank { "无" }}" },
+                { "发送失败：${it.message ?: it.javaClass.simpleName}" },
+            )
+        }
+    }
+
+    fun runInstallCheck() {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { inspectInstallEnvironment(context) }
+            installCheckSummary = result
+            DebugCenter.record(DebugCategory.UPDATE_INSTALL, "手动安装环境检测完成：${result.replace('\n', ' ')}")
+            transferState = "安装环境检测已完成"
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(Color(0xFF0D131A)).padding(horizontal = 28.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("设备诊断中心", color = Color(0xFFF3F6FA), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+                Text("按需采集 · 分类记录 · 一键取证", color = Color(0xFF9EACBA), fontSize = 14.sp)
+            }
+            Text(
+                if (enabledCategories.isEmpty()) "DEBUG 全部关闭" else "已开启 ${enabledCategories.size}/3 类",
+                color = if (enabledCategories.isEmpty()) Color(0xFF91A0AE) else Color(0xFF65D6A5),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+
+        Row(
+            Modifier.fillMaxWidth().weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1.08f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("DEBUG 采集管理", color = Color(0xFFF3F6FA), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                DebugCategoryCard(
+                    category = DebugCategory.APP_DATA,
+                    checked = appDataEnabled,
+                    description = "启动、页面、SDK、API、搜索、详情、封面、缓存与数据 · ${categoryCounts[DebugCategory.APP_DATA] ?: 0} 条",
+                    onCheckedChange = {
+                        DebugCenter.setEnabled(DebugCategory.APP_DATA, it)
+                        appDataEnabled = it
+                        if (!it) SdkDiagnostics.clear()
+                        refreshLogs()
+                    },
+                )
+                DebugCategoryCard(
+                    category = DebugCategory.PLAYBACK,
+                    checked = playbackEnabled,
+                    description = "播放状态机、CDN、流请求、缓冲、CENC、解码与切集 · ${categoryCounts[DebugCategory.PLAYBACK] ?: 0} 条",
+                    onCheckedChange = {
+                        DebugCenter.setEnabled(DebugCategory.PLAYBACK, it)
+                        playbackEnabled = it
+                        PlaybackDiagnostics.setDebugEnabled(it)
+                        refreshLogs()
+                    },
+                )
+                DebugCategoryCard(
+                    category = DebugCategory.UPDATE_INSTALL,
+                    checked = updateInstallEnabled,
+                    description = "更新检查、下载、校验、权限、安装器、离开与返回 · ${categoryCounts[DebugCategory.UPDATE_INSTALL] ?: 0} 条",
+                    onCheckedChange = {
+                        DebugCenter.setEnabled(DebugCategory.UPDATE_INSTALL, it)
+                        updateInstallEnabled = it
+                        refreshLogs()
+                    },
+                )
+                Card(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
+                    border = BorderStroke(1.dp, Color(0xFF263646)),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("更新安装专项检测", color = Color(0xFFF3F6FA), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "手动读取本应用安装授权、设置入口、系统安装器解析结果和用户限制；不会自动弹出安装。",
+                            color = Color(0xFF9EACBA), fontSize = 13.sp,
+                        )
+                        Text(
+                            installCheckSummary,
+                            color = Color(0xFFD6E0EA),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = ::runInstallCheck,
+                                modifier = Modifier.weight(1f).height(42.dp).focusable(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDBA84C), contentColor = Color(0xFF17202A)),
+                            ) { Text("立即检测", fontWeight = FontWeight.Bold) }
+                            OutlinedButton(
+                                onClick = { openUnknownSourcesSettings(context) },
+                                modifier = Modifier.weight(1f).height(42.dp).focusable(),
+                                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
+                            ) { Text("打开授权设置") }
+                        }
+                    }
+                }
+            }
+
+            Column(Modifier.weight(1.5f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("统一 DEBUG 日志", color = Color(0xFFF3F6FA), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${logLines.size} 条 · ${String.format(Locale.US, "%.1f", DebugCenter.storageBytes() / 1024.0)} KiB",
+                        color = Color(0xFF9EACBA), fontSize = 13.sp,
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    FilterChip(
+                        selected = selectedFilter == null,
+                        onClick = { selectedFilter = null },
+                        label = { Text("全部") },
+                    )
+                    DebugCategory.values().forEach { category ->
+                        FilterChip(
+                            selected = selectedFilter == category,
+                            onClick = { selectedFilter = if (selectedFilter == category) null else category },
+                            label = { Text(category.title) },
+                        )
+                    }
+                    OutlinedButton(onClick = ::refreshLogs, modifier = Modifier.height(40.dp).focusable()) {
+                        Text("刷新")
+                    }
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    color = Color(0xFF090F15),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFF263646)),
+                ) {
+                    if (visibleLogs.isEmpty()) {
+                        Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (logLines.isEmpty()) "暂无 DEBUG 事件\n开启对应分类后，事件会在这里按时间汇总。"
+                                else "当前筛选分类没有日志。",
+                                color = Color(0xFF8291A0), fontSize = 15.sp, lineHeight = 22.sp,
+                            )
+                        }
+                    } else {
+                        Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            visibleLogs.takeLast(700).forEach { line ->
+                                Text(
+                                    line,
+                                    color = Color(0xFFD2DCE6),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "日志分文件保存、界面按时间合并；复制/发送只包含当前开启的分类，并附加本次手动环境快照。",
+                    color = Color(0xFF9EACBA), fontSize = 12.sp,
+                )
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            OutlinedButton(onClick = { clearConfirmOpen = true }, modifier = Modifier.height(48.dp).focusable()) {
+                Text("清空全部日志")
+            }
+            OutlinedButton(onClick = { resetConfirmOpen = true }, modifier = Modifier.height(48.dp).focusable()) {
+                Text("更换匿名设备")
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                transferState,
+                modifier = Modifier.weight(1.4f),
+                color = Color(0xFF9EACBA),
+                fontSize = 12.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Button(
+                onClick = ::copyReport,
+                modifier = Modifier.height(48.dp).focusable(),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF31465B)),
+            ) { Text("复制报告") }
+            Button(
+                onClick = ::sendReport,
+                modifier = Modifier.height(48.dp).focusable(),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDBA84C), contentColor = Color(0xFF17202A)),
+            ) { Text("发送到开心果手机", fontWeight = FontWeight.Bold) }
+            OutlinedButton(onClick = onBack, modifier = Modifier.height(48.dp).focusable()) { Text("返回") }
+        }
+    }
+
+    if (clearConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { clearConfirmOpen = false },
+            title = { Text("清空全部 DEBUG 日志？") },
+            text = { Text("只删除三类 DEBUG 日志文件，不修改开关状态、收藏、历史、播放进度、匿名身份或其他应用数据。清理后会为当前开启的分类建立新的诊断会话。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { DebugCenter.clearAll() }
+                        SdkDiagnostics.clear()
+                        PlaybackDiagnostics.resetMedia()
+                        DebugCenter.startNewSession()
+                        clearConfirmOpen = false
+                        refreshLogs()
+                        transferState = "日志已清空，新的诊断会话已开始"
+                    }
+                }) { Text("确认清空") }
+            },
+            dismissButton = { TextButton(onClick = { clearConfirmOpen = false }) { Text("取消") } },
+        )
+    }
+
+    if (resetConfirmOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!resetInProgress) resetConfirmOpen = false },
+            title = { Text("更换匿名设备") },
+            text = {
+                Text("将更换本电视的匿名身份。不会删除收藏、观看历史、播放进度、缓存或设置。注册失败时 SDK 会尝试恢复旧身份。")
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !resetInProgress,
+                    onClick = {
+                        if (!resetInProgress) scope.launch {
+                            resetInProgress = true
+                            DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：开始")
+                            val result = runCatching {
+                                model?.catalog?.resetDevice() ?: error("SDK 尚未初始化")
+                            }
+                            if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) SdkDiagnostics.recordManualReset(result.isSuccess)
+                            resetStatus = result.fold(
+                                { "更换成功 · ${java.time.Instant.now()}" },
+                                { "更换失败 · ${it.message ?: it.javaClass.simpleName}" },
+                            )
+                            DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：$resetStatus")
+                            resetInProgress = false
+                            resetConfirmOpen = false
+                            Toast.makeText(
+                                context,
+                                if (result.isSuccess) "匿名设备更换成功" else "更换失败：${result.exceptionOrNull()?.message ?: "未知错误"}",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    },
+                ) { Text(if (resetInProgress) "正在更换…" else "确认更换") }
+            },
+            dismissButton = {
+                TextButton(enabled = !resetInProgress, onClick = { resetConfirmOpen = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun DebugCategoryCard(
+    category: DebugCategory,
+    checked: Boolean,
+    description: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
+        border = BorderStroke(1.dp, if (checked) Color(0xFF398767) else Color(0xFF263646)),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(category.title, color = Color(0xFFF3F6FA), fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text(description, color = Color(0xFF9EACBA), fontSize = 12.sp, lineHeight = 16.sp)
+                Text(
+                    if (checked) "正在记录" else "已关闭 · 不采集",
+                    color = if (checked) Color(0xFF65D6A5) else Color(0xFF8291A0),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                modifier = Modifier.size(width = 54.dp, height = 40.dp).focusable(),
+                colors = SwitchDefaults.colors(
+                    checkedThumbColor = Color(0xFF10251C),
+                    checkedTrackColor = Color(0xFF65D6A5),
+                    uncheckedThumbColor = Color(0xFFCBD4DC),
+                    uncheckedTrackColor = Color(0xFF465361),
+                ),
+            )
+        }
+    }
+}
+
+private fun buildDeviceSnapshot(
+    context: Context,
+    model: AppModel?,
+    covers: CoverStore?,
+    installCheckSummary: String,
+    resetStatus: String,
+    includePlayback: Boolean,
+): String {
+    val configuration = context.resources.configuration
+    val metrics = context.resources.displayMetrics
+    val view = (context as? Activity)?.window?.decorView
+    val viewWidth = view?.width ?: 0
+    val viewHeight = view?.height ?: 0
+    val windowPx = if (viewWidth > 0 && viewHeight > 0) "${viewWidth}x${viewHeight}"
+        else "${metrics.widthPixels}x${metrics.heightPixels}"
+    val dp = "${configuration.screenWidthDp}x${configuration.screenHeightDp}"
+    return buildString {
+        appendLine("红果 TV Next v${BuildConfig.VERSION_NAME}")
+        appendLine("ApplicationId: ${BuildConfig.APPLICATION_ID}")
+        appendLine("设备: ${Build.MANUFACTURER} ${Build.BRAND} ${Build.MODEL} (${Build.DEVICE})")
+        appendLine("Android: ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
+        appendLine("Build: ${Build.DISPLAY}")
+        appendLine("当前应用窗口: ${windowPx}px / ${dp}dp")
+        appendLine("显示密度: density=${String.format(Locale.US, "%.2f", metrics.density)}, densityDpi=${metrics.densityDpi}")
+        appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")
+        appendLine("播放状态: ${model?.player?.state ?: "不可用"}")
+        appendLine("匿名身份手动操作: $resetStatus")
+        appendLine("封面诊断: ${covers?.diagnosticSummary() ?: "封面服务不可用"}")
+        appendLine("安装环境最近检测: $installCheckSummary")
+        if (includePlayback) appendLine("播放运行快照: ${runCatching { PlaybackDiagnostics.snapshot() }.getOrNull()}")
+        appendLine("系统安装器诊断只反映应用可见的 PackageManager 查询结果，不代表能够读取厂商文件管理器内部日志。")
+    }
+}
+
+private fun inspectInstallEnvironment(context: Context): String {
+    val packageManager = context.packageManager
+    val packageInfo = runCatching {
+        if (Build.VERSION.SDK_INT >= 33) {
+            packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+        }
+    }.getOrNull()
+    val declaresPermission = packageInfo?.requestedPermissions
+        ?.contains(android.Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
+    val unknownSources = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        runCatching { packageManager.canRequestPackageInstalls().toString() }
+            .getOrElse { "读取失败：${it.javaClass.simpleName}: ${it.message}" }
+    } else "Android 8.0 以下不适用逐应用未知来源授权"
+    val settingsIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+    } else null
+    val settingsHandler = settingsIntent?.let {
+        packageManager.resolveActivity(it, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+    } ?: "当前系统未提供可解析的逐应用授权页面"
+    val installProbe = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+        setDataAndType(
+            Uri.parse("content://${context.packageName}.diagnostic-probe/placeholder.apk"),
+            "application/vnd.android.package-archive",
+        )
+    }
+    val installerHandler = packageManager.resolveActivity(installProbe, PackageManager.MATCH_DEFAULT_ONLY)
+        ?.activityInfo?.packageName ?: "未发现可解析 APK 安装请求的 Activity"
+    val restrictions = runCatching {
+        val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
+        listOf("no_install_apps", "no_install_unknown_sources", "no_install_unknown_sources_globally")
+            .filter { userManager.hasUserRestriction(it) }
+            .ifEmpty { listOf("未检测到常见安装限制标记") }
+            .joinToString()
+    }.getOrElse { "读取失败：${it.javaClass.simpleName}" }
+    return buildString {
+        appendLine("REQUEST_INSTALL_PACKAGES 已声明：$declaresPermission")
+        appendLine("本应用允许请求安装未知来源：$unknownSources")
+        appendLine("未知来源授权设置处理程序：$settingsHandler")
+        appendLine("APK 安装请求处理程序：$installerHandler")
+        appendLine("UserManager 限制：$restrictions")
+        append("注意：以上结果不能证明或排除 TCL/Huawei 厂商系统额外限制。")
+    }
+}
+
+private fun openUnknownSourcesSettings(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+    runCatching { context.startActivity(intent) }
+        .onFailure {
+            Toast.makeText(context, "无法打开安装授权设置：${it.message ?: it.javaClass.simpleName}", Toast.LENGTH_LONG).show()
+        }
+}

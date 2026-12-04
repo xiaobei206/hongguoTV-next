@@ -21,7 +21,7 @@ import com.xiaobei206.hongguotvnext.model.TimeControl
 import com.xiaobei206.hongguotvnext.model.Video
 import com.xiaobei206.hongguotvnext.model.VideoItem
 import com.xiaobei206.hongguotvnext.model.VideoListener
-import com.xiaobei206.hongguotvnext.model.debugLog
+import com.xiaobei206.hongguotvnext.model.playbackDebugLog
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
@@ -71,11 +71,28 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
         })
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                playbackDebugLog {
+                    "播放器状态变化：${when (playbackState) {
+                        Player.STATE_IDLE -> "IDLE"
+                        Player.STATE_BUFFERING -> "BUFFERING"
+                        Player.STATE_READY -> "READY"
+                        Player.STATE_ENDED -> "ENDED"
+                        else -> playbackState.toString()
+                    }}"
+                }
                 if (playbackState == Player.STATE_ENDED) listener?.ended()
             }
 
+            override fun onIsLoadingChanged(isLoading: Boolean) {
+                playbackDebugLog { "播放器加载状态：$isLoading" }
+            }
+
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                playbackDebugLog { "媒体项目切换：id=${mediaItem?.mediaId.orEmpty()} reason=$reason" }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
-                debugLog { "exo: ${error.errorCodeName}: ${error.cause}" }
+                playbackDebugLog { "exo: ${error.errorCodeName}: ${error.cause}" }
                 listener?.failed(describe(error), isDecoderFailure(error))
             }
 

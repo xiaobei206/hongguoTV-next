@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.xiaobei206.hongguotvnext.model.playbackDebugLog
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -368,7 +369,7 @@ class Player internal constructor(
         val uri = warmed?.uri ?: streams.register(sources, key)
         activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
         activeStreamUri = uri
-        debugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${warmed != null}" }
+        playbackDebugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${warmed != null}" }
         qualities = playable(pb.streams).map(::lines).toSortedSet().sortedDescending()
         quality = lines(s)
         selectedCodec = s.codec

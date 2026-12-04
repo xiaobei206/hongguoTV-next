@@ -1,0 +1,250 @@
+package com.xiaobei206.hongguotvnext
+
+import android.content.Context
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.time.Instant
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionHandler
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+enum class DebugCategory(
+    val preferenceKey: String,
+    val title: String,
+    val logFileName: String,
+) {
+    APP_DATA("debug_app_data", "应用 / SDK / 数据", "app-data.log"),
+    PLAYBACK("debug_playback", "播放", "playback.log"),
+    UPDATE_INSTALL("debug_update_install", "更新与安装", "update-install.log"),
+}
+
+/**
+ * Opt-in, bounded diagnostic event storage.
+ * No event is sampled or persisted while its category is disabled.
+ */
+object DebugCenter {
+    private const val PREFS = "diagnostic_debug_preferences"
+    private const val MAX_FILE_BYTES = 512L * 1024L
+    private const val MAX_REPORT_BYTES = 160 * 1024
+    private const val MAX_EVENT_CHARS = 1_200
+    private const val MAX_QUEUE = 256
+
+    private val lock = Any()
+    @Volatile private var appContext: Context? = null
+    @Volatile private var appDataEnabled = false
+    @Volatile private var playbackEnabled = false
+    @Volatile private var updateInstallEnabled = false
+
+    /** Called lazily when app/SDK diagnostics are enabled after application startup. */
+    @Volatile var onAppDataDebugEnabled: (() -> Unit)? = null
+
+    private val writerLazy = lazy {
+        ThreadPoolExecutor(
+            0, 1, 30L, TimeUnit.SECONDS,
+            ArrayBlockingQueue(MAX_QUEUE),
+            { task -> Thread(task, "HongguoDebugWriter").apply { isDaemon = true } },
+            RejectedExecutionHandler { task, executor ->
+                if (!executor.isShutdown) {
+                    executor.queue.poll()
+                    executor.execute(task)
+                }
+            },
+        )
+    }
+    private val writer: ThreadPoolExecutor get() = writerLazy.value
+
+    fun initialize(context: Context) {
+        val application = context.applicationContext
+        appContext = application
+        val preferences = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        appDataEnabled = preferences.getBoolean(DebugCategory.APP_DATA.preferenceKey, false)
+        playbackEnabled = preferences.getBoolean(DebugCategory.PLAYBACK.preferenceKey, false)
+        updateInstallEnabled = preferences.getBoolean(DebugCategory.UPDATE_INSTALL.preferenceKey, false)
+    }
+
+    fun isEnabled(category: DebugCategory): Boolean = when (category) {
+        DebugCategory.APP_DATA -> appDataEnabled
+        DebugCategory.PLAYBACK -> playbackEnabled
+        DebugCategory.UPDATE_INSTALL -> updateInstallEnabled
+    }
+
+    fun enabledCategories(): Set<DebugCategory> =
+        DebugCategory.values().filterTo(linkedSetOf(), ::isEnabled)
+
+    fun setEnabled(category: DebugCategory, enabled: Boolean) {
+        val context = appContext ?: return
+        if (isEnabled(category) == enabled) return
+        if (enabled) {
+            setFlag(category, true)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(category.preferenceKey, true).commit()
+            if (category == DebugCategory.APP_DATA) onAppDataDebugEnabled?.invoke()
+            enqueue(category, "DEBUG 已开启", force = true)
+        } else {
+            enqueue(category, "DEBUG 已关闭", force = true)
+            setFlag(category, false)
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(category.preferenceKey, false).commit()
+        }
+    }
+
+    fun record(category: DebugCategory, message: String) {
+        if (!isEnabled(category)) return
+        enqueue(category, message, force = false)
+    }
+
+    /** Persist lifecycle/update checkpoints before Android may kill this process. */
+    fun recordCritical(category: DebugCategory, message: String) {
+        if (!isEnabled(category)) return
+        enqueue(category, message, force = false)
+        flushPendingWrites()
+    }
+
+    fun startNewSession() {
+        for (category in enabledCategories()) record(category, "新的诊断会话开始")
+    }
+
+    fun readLogs(categories: Set<DebugCategory> = DebugCategory.values().toSet()): List<String> {
+        flushPendingWrites()
+        val root = logDirectory() ?: return emptyList()
+        val result = mutableListOf<Pair<String, String>>()
+        synchronized(lock) {
+            for (category in categories) {
+                val files = listOf(
+                    File(root, category.logFileName + ".1"),
+                    File(root, category.logFileName),
+                )
+                for (file in files) {
+                    if (!file.isFile) continue
+                    runCatching {
+                        file.readLines(StandardCharsets.UTF_8).forEach { line ->
+                            result += line.substringBefore(" [", "") to line
+                        }
+                    }
+                }
+            }
+        }
+        return result.sortedBy { it.first }.map { it.second }
+    }
+
+    fun logCounts(): Map<DebugCategory, Int> =
+        DebugCategory.values().associateWith { category ->
+            readCategoryFiles(category).sumOf { it.size }
+        }
+
+    fun storageBytes(): Long {
+        val root = logDirectory() ?: return 0L
+        return synchronized(lock) {
+            DebugCategory.values().sumOf { category ->
+                listOf(
+                    File(root, category.logFileName),
+                    File(root, category.logFileName + ".1"),
+                ).sumOf { if (it.isFile) it.length() else 0L }
+            }
+        }
+    }
+
+    fun clearAll() {
+        val clear = Runnable {
+            val root = logDirectory() ?: return@Runnable
+            synchronized(lock) {
+                DebugCategory.values().forEach { category ->
+                    File(root, category.logFileName).delete()
+                    File(root, category.logFileName + ".1").delete()
+                }
+            }
+        }
+        if (writerLazy.isInitialized()) {
+            runCatching { writer.submit(clear).get(5, TimeUnit.SECONDS) }
+        } else clear.run()
+    }
+
+    fun buildReport(snapshot: String, categories: Set<DebugCategory>): String {
+        val logs = readLogs(categories)
+        val header = buildString {
+            appendLine(snapshot.trim())
+            appendLine()
+            appendLine("===== DEBUG 事件日志 =====")
+            appendLine("启用分类：${categories.joinToString { it.title }.ifBlank { "无（仅本次手动快照）" }}")
+            appendLine("日志条数：${logs.size}")
+        }
+        val full = header + if (logs.isEmpty()) {
+            "当前没有已采集的 DEBUG 事件。\n"
+        } else logs.joinToString(separator = "\n", postfix = "\n")
+        if (full.toByteArray(StandardCharsets.UTF_8).size <= MAX_REPORT_BYTES) return full
+
+        val notice = "[日志已截断：为符合局域网投送限制，保留最近的事件记录。]\n"
+        val budget = (MAX_REPORT_BYTES -
+            header.toByteArray(StandardCharsets.UTF_8).size -
+            notice.toByteArray(StandardCharsets.UTF_8).size).coerceAtLeast(0)
+        val kept = ArrayDeque<String>()
+        var keptBytes = 0
+        for (line in logs.asReversed()) {
+            val lineBytes = (line + "\n").toByteArray(StandardCharsets.UTF_8).size
+            if (keptBytes + lineBytes > budget) break
+            kept.addFirst(line)
+            keptBytes += lineBytes
+        }
+        return header + notice + kept.joinToString(separator = "\n", postfix = "\n")
+    }
+
+    private fun enqueue(category: DebugCategory, message: String, force: Boolean) {
+        if (!force && !isEnabled(category)) return
+        val safeMessage = sanitize(message).take(MAX_EVENT_CHARS)
+        val line = "${Instant.now()} [${category.title}] $safeMessage\n"
+        runCatching {
+            writer.execute {
+                val root = logDirectory() ?: return@execute
+                val file = File(root, category.logFileName)
+                synchronized(lock) {
+                    root.mkdirs()
+                    val bytes = line.toByteArray(StandardCharsets.UTF_8)
+                    if (file.isFile && file.length() + bytes.size > MAX_FILE_BYTES) {
+                        val previous = File(root, category.logFileName + ".1")
+                        previous.delete()
+                        file.renameTo(previous)
+                    }
+                    file.appendBytes(bytes)
+                }
+            }
+        }
+    }
+
+    private fun flushPendingWrites() {
+        if (!writerLazy.isInitialized()) return
+        runCatching { writer.submit {}.get(3, TimeUnit.SECONDS) }
+    }
+
+    private fun readCategoryFiles(category: DebugCategory): List<List<String>> {
+        val root = logDirectory() ?: return emptyList()
+        val files = listOf(
+            File(root, category.logFileName + ".1"),
+            File(root, category.logFileName),
+        )
+        return synchronized(lock) {
+            files.filter { it.isFile }.map { file ->
+                runCatching { file.readLines(StandardCharsets.UTF_8) }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    private fun logDirectory(): File? = appContext?.let { File(it.filesDir, "debug-logs") }
+
+    private fun setFlag(category: DebugCategory, enabled: Boolean) {
+        when (category) {
+            DebugCategory.APP_DATA -> appDataEnabled = enabled
+            DebugCategory.PLAYBACK -> playbackEnabled = enabled
+            DebugCategory.UPDATE_INSTALL -> updateInstallEnabled = enabled
+        }
+    }
+
+    private fun sanitize(input: String): String {
+        var value = input.replace('\r', ' ').replace('\n', ' ').trim()
+        value = Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+").replace(value, "$1?<query-redacted>")
+        value = Regex("(?i)(authorization|cookie|token|password|secret|signature|sign)(\\s*[:=]\\s*)[^\\s,;]+")
+            .replace(value, "$1$2<redacted>")
+        value = Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*").replace(value, "$1<redacted>")
+        return value
+    }
+}

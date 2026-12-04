@@ -368,6 +368,43 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        DebugCenter.record(DebugCategory.APP_DATA, "MainActivity resumed")
+        if (DebugCenter.isEnabled(DebugCategory.UPDATE_INSTALL)) {
+            val currentVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            val updatePrefs = getSharedPreferences("update_diagnostic_session", Context.MODE_PRIVATE)
+            val previousVersion = updatePrefs.getString("version_before_background", null)
+            if (previousVersion != null) {
+                val result = if (previousVersion == currentVersion) {
+                    "返回前台；版本未变化（$currentVersion），可能已取消安装或仅浏览文件"
+                } else {
+                    "返回前台；检测到版本变化：$previousVersion -> $currentVersion"
+                }
+                DebugCenter.recordCritical(DebugCategory.UPDATE_INSTALL, result)
+                updatePrefs.edit().remove("version_before_background").commit()
+            } else {
+                DebugCenter.record(DebugCategory.UPDATE_INSTALL, "应用返回前台；当前版本=$currentVersion")
+            }
+        }
+    }
+
+    override fun onPause() {
+        DebugCenter.record(DebugCategory.APP_DATA, "MainActivity paused")
+        if (DebugCenter.isEnabled(DebugCategory.UPDATE_INSTALL)) {
+            getSharedPreferences("update_diagnostic_session", Context.MODE_PRIVATE)
+                .edit().putString(
+                    "version_before_background",
+                    "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                ).commit()
+            DebugCenter.recordCritical(
+                DebugCategory.UPDATE_INSTALL,
+                "应用进入后台；当前版本=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})；可能切换文件管理器或系统安装器",
+            )
+        }
+        super.onPause()
+    }
+
     override fun onStart() {
         super.onStart()
         tvApp.handoffServer?.let { server ->
@@ -498,10 +535,9 @@ private fun BrowseScreen(
         Modifier.fillMaxSize().background(TvBackground).padding(24.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        Column(
-            Modifier.width(190.dp).fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
+        val navigationListState = rememberLazyListState()
+        val navigationScope = rememberCoroutineScope()
+        Column(Modifier.width(190.dp).fillMaxHeight()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp)
@@ -525,19 +561,31 @@ private fun BrowseScreen(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            tabs.forEach { item ->
-                NavigationItem(
-                    title = item.title,
-                    selected = selectedTab == item,
-                    onClick = {
-                        when (item) {
-                            TvTab.DEVICE -> onDevice()
-                            TvTab.DIAGNOSTICS -> onDiagnostics()
-                            TvTab.SETTINGS -> onSettings()
-                            else -> onTab(item)
-                        }
-                    }
-                )
+            LazyColumn(
+                state = navigationListState,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+                contentPadding = PaddingValues(bottom = 8.dp),
+            ) {
+                itemsIndexed(tabs, key = { _, item -> item.name }) { index, item ->
+                    NavigationItem(
+                        title = item.title,
+                        selected = selectedTab == item,
+                        onClick = {
+                            when (item) {
+                                TvTab.DEVICE -> onDevice()
+                                TvTab.DIAGNOSTICS -> onDiagnostics()
+                                TvTab.SETTINGS -> onSettings()
+                                else -> onTab(item)
+                            }
+                        },
+                        onFocused = {
+                            navigationScope.launch {
+                                navigationListState.animateScrollToItem(index)
+                            }
+                        },
+                    )
+                }
             }
         }
 
@@ -839,11 +887,11 @@ private fun formatPosition(seconds: Double): String {
 }
 
 @Composable
-private fun NavigationItem(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun NavigationItem(title: String, selected: Boolean, onClick: () -> Unit, onFocused: () -> Unit = {}) {
     var focused by remember { mutableStateOf(false) }
     Box(
         modifier = Modifier.fillMaxWidth().height(46.dp)
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .clickable(onClick = onClick)
             .focusable(),
         contentAlignment = Alignment.CenterStart
@@ -1531,106 +1579,6 @@ private fun DeviceScreen(
         }
         TvActionButton("返回", onClick = onBack)
         Text("启用状态会保存；默认开启。为避免后台占用，只有应用在前台时才广播发现。", color = TvMuted, fontSize = 15.sp)
-    }
-}
-
-@Composable
-private fun DiagnosticsScreen(
-    model: AppModel?,
-    covers: com.xiaobei206.hongguotvnext.covers.CoverStore?,
-    onBack: () -> Unit
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var transferState by remember { mutableStateOf("尚未发送诊断") }
-    var resetConfirmOpen by remember { mutableStateOf(false) }
-    var resetInProgress by remember { mutableStateOf(false) }
-    var identityResetStatus by remember { mutableStateOf("尚未手动更换匿名设备") }
-    val report = remember(model, model?.player?.state, covers, identityResetStatus) {
-        buildString {
-            appendLine("红果 TV Next v${BuildConfig.VERSION_NAME}")
-            appendLine("ApplicationId: ${BuildConfig.APPLICATION_ID}")
-            appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")
-            appendLine("播放状态: ${model?.player?.state}")
-            appendLine("匿名身份手动操作: $identityResetStatus")
-            appendLine("自动身份轮换: 已关闭（TV Next 仅允许用户显式更换）")
-            appendLine("SDK 诊断: ${runCatching { com.xiaobei206.hongguotvnext.model.SdkDiagnostics.snapshot() }.getOrNull()}")
-            appendLine("播放诊断: ${runCatching { PlaybackDiagnostics.snapshot() }.getOrNull()}")
-            appendLine("封面诊断: ${covers?.diagnosticSummary() ?: "封面服务不可用"}")
-        }
-    }
-    Column(
-        Modifier.fillMaxSize().background(TvBackground).padding(32.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text("设备与播放诊断", fontSize = 32.sp, fontWeight = FontWeight.Bold)
-        Text("诊断信息可能包含运行环境与播放错误，不包含签名密码。分享前请自行检查内容。", color = TvMuted)
-        Surface(Modifier.weight(1f).fillMaxWidth(), color = TvPanel, shape = RoundedCornerShape(12.dp)) {
-            LazyColumn(Modifier.fillMaxSize().padding(18.dp)) {
-                item { Text(report, color = TvText, fontSize = 14.sp) }
-            }
-        }
-        Text(transferState, color = TvMuted)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            TvActionButton("复制诊断", prominent = true, onClick = {
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("hongguoTV-next-diagnostics", report))
-                Toast.makeText(context, "诊断信息已复制", Toast.LENGTH_SHORT).show()
-            })
-            TvActionButton("更换匿名设备", onClick = { resetConfirmOpen = true })
-            TvActionButton("发送到开心果手机", onClick = {
-                scope.launch {
-                    transferState = "正在搜索开心果手机并发送…"
-                    val result = runCatching { PhoneDiagnosticClient.sendToAll(context, report) }
-                    transferState = result.fold(
-                        { "发现 ${it.found} 台手机，成功发送 ${it.delivered} 台；失败：${it.failures.joinToString().ifBlank { "无" }}" },
-                        { "发送失败：${it.message ?: it.javaClass.simpleName}" }
-                    )
-                }
-            })
-            TvActionButton("返回", onClick = onBack)
-        }
-    }
-
-    if (resetConfirmOpen) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { if (!resetInProgress) resetConfirmOpen = false },
-            title = { Text("更换匿名设备") },
-            text = {
-                Text("将更换本电视的匿名身份。不会删除收藏、观看历史、播放进度、缓存或设置。注册失败时 SDK 会尝试恢复原身份；新身份也不保证一定能解决上游播放问题。")
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(
-                    enabled = !resetInProgress,
-                    onClick = {
-                        if (!resetInProgress) scope.launch {
-                            resetInProgress = true
-                            val result = runCatching {
-                                model?.catalog?.resetDevice() ?: error("SDK 尚未初始化")
-                            }
-                            com.xiaobei206.hongguotvnext.model.SdkDiagnostics.recordManualReset(result.isSuccess)
-                            identityResetStatus = result.fold(
-                                { "手动更换成功 · " + java.time.Instant.now().toString() },
-                                { "手动更换失败 · " + (it.message ?: it.javaClass.simpleName) },
-                            )
-                            resetInProgress = false
-                            resetConfirmOpen = false
-                            Toast.makeText(
-                                context,
-                                if (result.isSuccess) "匿名设备更换成功" else "更换失败：" + (result.exceptionOrNull()?.message ?: "未知错误"),
-                                Toast.LENGTH_LONG,
-                            ).show()
-                        }
-                    },
-                ) { Text(if (resetInProgress) "正在更换…" else "确认更换") }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(
-                    enabled = !resetInProgress,
-                    onClick = { resetConfirmOpen = false },
-                ) { Text("取消") }
-            },
-        )
     }
 }
 

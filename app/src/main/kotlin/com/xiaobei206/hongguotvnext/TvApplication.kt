@@ -9,6 +9,7 @@ import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.model.SdkCatalog
 import com.xiaobei206.hongguotvnext.model.SdkDiagnostics
 import com.xiaobei206.hongguotvnext.model.debugLogger
+import com.xiaobei206.hongguotvnext.model.playbackDebugLogger
 import com.xiaobei206.hongguotvnext.playback.ExoVideo
 import com.xiaobei206.hongguotvnext.playback.PlaybackMediaCache
 import com.xiaobei206.hongguotvnext.playback.StreamRegistry
@@ -35,8 +36,21 @@ class TvApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        SdkDiagnostics.initialize(this)
-        if (debug) debugLogger = { Log.d("HongguoTVNext", it) }
+        DebugCenter.initialize(this)
+        DebugCenter.onAppDataDebugEnabled = { SdkDiagnostics.initialize(this) }
+        if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) SdkDiagnostics.initialize(this)
+        debugLogger = { line ->
+            if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
+                DebugCenter.record(DebugCategory.APP_DATA, line)
+                if (debug) Log.d("HongguoTVNext", line)
+            }
+        }
+        playbackDebugLogger = { line ->
+            if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+                DebugCenter.record(DebugCategory.PLAYBACK, line)
+                if (debug) Log.d("HongguoTVNext-Playback", line)
+            }
+        }
 
         val http = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(15_000)
@@ -56,8 +70,11 @@ class TvApplication : Application() {
                     retryAttempts = 3,
                     deviceResets = 3,
                     logger = { line ->
-                        SdkDiagnostics.record(line)
-                        if (debug) Log.d("HongguoTVNext-SDK", line)
+                        if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
+                            SdkDiagnostics.record(line)
+                            DebugCenter.record(DebugCategory.APP_DATA, "SDK: $line")
+                            if (debug) Log.d("HongguoTVNext-SDK", line)
+                        }
                     },
                 ),
             )
@@ -68,6 +85,7 @@ class TvApplication : Application() {
             handoffServer = TvHandoffServer(this).also { it.start() }
         } catch (e: Exception) {
             startupError = e.message ?: e.javaClass.simpleName
+            DebugCenter.record(DebugCategory.APP_DATA, "SDK initialization failed: ${e.javaClass.simpleName}: ${e.message}")
             Log.e("HongguoTVNext", "SDK initialization failed", e)
         }
     }

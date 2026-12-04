@@ -1,5 +1,8 @@
 package com.xiaobei206.hongguotvnext.model
 
+import com.xiaobei206.hongguotvnext.DebugCenter
+import com.xiaobei206.hongguotvnext.DebugCategory
+
 import dev.openhongguo.Album
 import dev.openhongguo.DanmakuOptions
 import dev.openhongguo.DanmakuPage
@@ -97,9 +100,14 @@ internal inline fun <T> attempt(block: () -> T): Result<T> =
         Result.failure(e)
     }
 
-/** Where debug builds send what the app does; nothing in release builds. */
+/** App/data DEBUG output is entirely opt-in and lazy. */
 var debugLogger: ((String) -> Unit)? = null
+var playbackDebugLogger: ((String) -> Unit)? = null
 
 internal fun debugLog(message: () -> String) {
-    debugLogger?.invoke(message())
+    if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) debugLogger?.invoke(message())
+}
+
+internal fun playbackDebugLog(message: () -> String) {
+    if (DebugCenter.isEnabled(DebugCategory.PLAYBACK)) playbackDebugLogger?.invoke(message())
 }

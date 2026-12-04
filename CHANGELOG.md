@@ -1,3 +1,15 @@
+## [0.1.40] - 2026-12-04
+
+- 新增应用/SDK/数据、播放、更新/安装三类独立 DEBUG 开关，全部默认关闭；按需事件驱动采集，不运行额外 DEBUG 轮询。
+- 三类日志独立文件、独立容量上限和轮转策略；诊断页提供统一时间线、分类筛选、刷新、清空、复制和开心果手机推送。
+- 复制/发送只包含当前开启的分类，并附带设备、Android、当前应用窗口 px/dp、densityDpi、SDK 状态和手动安装环境快照；日志脱敏并限制报告大小。
+- 更新/安装 DEBUG 记录应用后台/返回、离开前版本、返回后版本比较和系统 MY_PACKAGE_REPLACED 广播；无法读取的厂商安装器内部状态明确标为不可见。
+- 新增手动安装环境检测：本应用 REQUEST_INSTALL_PACKAGES 声明、未知来源授权状态、设置页面处理程序、APK 安装请求处理程序及可见 UserManager 限制。
+- 播放 DEBUG 关闭时停止额外网络采样和诊断状态更新；播放器实时统计只在用户主动打开统计面板时进行采样。
+- 主页侧栏改为可滚动导航列表，保留原按钮高度和遥控器焦点反馈，焦点移动时自动滚动，修复菜单底部按钮被挤压/隐藏。
+- 保留匿名身份手动更换、诊断手机推送协议、收藏、历史、播放进度、设置、播放实验室及现有 SDK 播放策略。
+- Android CI 负责 SDK Go/mobile-core、App 单测、Lint、ABI/JNI、Universal APK、正式签名与 SHA-256 检查；华为/TCL/小米/东芝实机仍需人工确认。
+
 ## [0.1.39] - 2026-12-04
 
 - Release candidate: versionCode 40; formal Universal APK must pass the existing release-certificate and SHA-256 checks before publication.

@@ -86,6 +86,8 @@ object SdkDiagnostics {
     }
 
     fun snapshot(): List<SdkApiTrace> = synchronized(lock) { events.toList() }
+
+    fun clear() = synchronized(lock) { events.clear() }
 }
 
 data class PlaybackFailure(

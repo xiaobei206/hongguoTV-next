@@ -1,6 +1,18 @@
 # 项目交接索引
 
-## 2026-12-04：v0.1.39 / openhongguo v1.0.6 升级
+## 2026-12-04：v0.1.40 诊断中心与侧栏适配
+
+- 版本：0.1.40 / versionCode 41；release marker：release: prepare v0.1.40 final。
+- 三类独立 DEBUG：应用/SDK/数据、播放、更新/安装。全关时不做额外 DEBUG 采集/采样/磁盘写入；分类日志分别有界持久化，诊断页面统一按时间合并，复制/发送仅包括当前开启分类。
+- 更新/安装证据包含 Activity 前后台、离开前/返回后版本比较、系统 MY_PACKAGE_REPLACED 事件，以及手动未知来源安装授权/安装器可见性检查。厂商文件管理器内部拒绝原因不一定可读取，报告必须保留此边界。
+- 播放采样受播放 DEBUG 或手动打开实时播放统计面板控制；关闭两者时清理内存采样。
+- 左侧导航改为 LazyColumn，按钮高度固定，遥控器焦点自动滚动，修复菜单底部不可见/挤压。
+- 保留匿名身份手动更换与失败回滚、开心果手机诊断推送协议、收藏/历史/进度、播放实验室和 openhongguo v1.0.6 适配。
+- 需以最新 Android CI 确认 Go/mobile-core、App 单测、Lint、ABI/JNI、正式 APK、证书和 SHA-256；华为/TCL/小米/东芝设备实测仍须用户验收。
+
+# 项目交接索引
+
+## 2026-12-04：v0.1.39 / openhongguo v1.0.6 升级（前一版）
 
 - 正式构建固定自有 `openhongguo v1.0.6`，源码提交 `f64f149b4a8dbd46f74a6879d52d14c3ebf207ba`；CI 从该 commit 编译 Android AAR。
 - SDK 现在优先尝试 V5 签名的 VideoTab 路由，再有限回退 single / multi / legacy。TV 补丁已删除旧的“multi 失败后再调用 VideoTab”插桩，避免与 SDK 新顺序冲突。
@@ -9,7 +21,7 @@
 
 - **仓库：** https://github.com/xiaobei206/hongguoTV-next
 - **主分支：** `main`
-- **版本：** `0.1.39` / versionCode 40（openhongguo v1.0.6；VideoTab 优先播放与有界路由回退；待本轮 CI/Release 和电视实机复验）
+- **前一版本：** `0.1.39` / versionCode 40（openhongguo v1.0.6；VideoTab 优先播放与有界路由回退；待本轮 CI/Release 和电视实机复验）
 - **兼容策略：** 一个代码库、一个 Universal APK；当前目标 minSdk API 23，不预先拆分 Legacy / Standard。
 - **应用 ID：** `com.xiaobei206.hongguotvnext`
 - **参考项目：** [开心果 Android](https://github.com/xiaobei206/kaixinguo-android)；旧 TV 只读参考：[hongguoTV](https://github.com/xiaobei206/hongguoTV)

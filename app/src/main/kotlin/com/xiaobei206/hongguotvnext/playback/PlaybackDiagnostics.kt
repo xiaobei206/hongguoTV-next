@@ -9,6 +9,8 @@ import androidx.media3.common.Format
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import com.xiaobei206.hongguotvnext.DebugCenter
+import com.xiaobei206.hongguotvnext.DebugCategory
 import java.util.TreeMap
 
 /** Network graphs are sampled from actual CDN HTTP transfers beneath CencDataSource. */
@@ -28,6 +30,20 @@ object PlaybackDiagnostics : TransferListener {
     private const val SPEED_HOLD_MS = 8_000L
     private val lock = Any()
     private val bytesByBucket = TreeMap<Long, Long>()
+    @Volatile private var debugEnabled = DebugCenter.isEnabled(DebugCategory.PLAYBACK)
+    @Volatile private var realtimeEnabled = false
+    private fun shouldCollect(): Boolean = debugEnabled || realtimeEnabled
+    private val emptySamples = emptyList<Long>()
+
+    fun setDebugEnabled(enabled: Boolean) {
+        debugEnabled = enabled
+        if (!shouldCollect()) clearMediaData()
+    }
+
+    fun setRealtimeEnabled(enabled: Boolean) {
+        realtimeEnabled = enabled
+        if (!shouldCollect()) clearMediaData()
+    }
     private var activeTransfers = 0
     @Volatile private var bandwidthEstimateBps = 0L
     @Volatile private var bandwidthEstimateAt = 0L
@@ -44,14 +60,20 @@ object PlaybackDiagnostics : TransferListener {
     @Volatile private var droppedFrames = 0L
 
     fun resetMedia() {
+        if (!shouldCollect()) return
+        clearMediaData()
+    }
+
+    private fun clearMediaData() {
         videoCodec = ""; audioCodec = ""; decoderName = ""; decoderHardware = null
         width = 0; height = 0; frameRate = 0f; bitrate = 0; droppedFrames = 0L
         bandwidthEstimateBps = 0L; bandwidthEstimateAt = 0L
         lastValidSpeedBps = 0L; lastValidSpeedAt = 0L
-        synchronized(lock) { bytesByBucket.clear() }
+        synchronized(lock) { bytesByBucket.clear(); activeTransfers = 0 }
     }
 
     fun onBandwidthEstimate(bitsPerSecond: Long) {
+        if (!shouldCollect()) return
         if (bitsPerSecond > 0) {
             bandwidthEstimateBps = bitsPerSecond
             bandwidthEstimateAt = SystemClock.elapsedRealtime()
@@ -59,6 +81,7 @@ object PlaybackDiagnostics : TransferListener {
     }
 
     fun onVideoFormat(format: Format) {
+        if (!shouldCollect()) return
         videoCodec = codecLabel(format)
         width = format.width.takeIf { it > 0 } ?: 0
         height = format.height.takeIf { it > 0 } ?: 0
@@ -66,11 +89,20 @@ object PlaybackDiagnostics : TransferListener {
         bitrate = format.bitrate.takeIf { it > 0 } ?: 0
     }
 
-    fun onAudioFormat(format: Format) { audioCodec = codecLabel(format) }
-    fun onDecoderInitialized(name: String) { decoderName = name; decoderHardware = isHardwareDecoder(name) }
-    fun onDroppedVideoFrames(count: Int) { if (count > 0) droppedFrames += count.toLong() }
+    fun onAudioFormat(format: Format) { if (shouldCollect()) audioCodec = codecLabel(format) }
+    fun onDecoderInitialized(name: String) {
+        if (!shouldCollect()) return
+        decoderName = name
+        decoderHardware = isHardwareDecoder(name)
+    }
+    fun onDroppedVideoFrames(count: Int) {
+        if (shouldCollect() && count > 0) droppedFrames += count.toLong()
+    }
 
     fun snapshot(): Snapshot {
+        if (!shouldCollect()) {
+            return Snapshot(0L, emptySamples, 0L, false, "", "", "", null, 0, 0, 0f, 0, 0L)
+        }
         val now = SystemClock.elapsedRealtime()
         val bucket = now / BUCKET_MS
         val samples = synchronized(lock) {
@@ -116,10 +148,14 @@ object PlaybackDiagnostics : TransferListener {
 
     override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) = Unit
     override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-        if (isNetwork) synchronized(lock) { activeTransfers++ }
+        if (!shouldCollect()) return
+        if (isNetwork) {
+            synchronized(lock) { activeTransfers++ }
+            if (debugEnabled) DebugCenter.record(DebugCategory.PLAYBACK, "媒体网络传输开始")
+        }
     }
     override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
-        if (!isNetwork || bytesTransferred <= 0) return
+        if (!shouldCollect() || !isNetwork || bytesTransferred <= 0) return
         val bucket = SystemClock.elapsedRealtime() / BUCKET_MS
         synchronized(lock) {
             bytesByBucket[bucket] = (bytesByBucket[bucket] ?: 0L) + bytesTransferred
@@ -128,7 +164,11 @@ object PlaybackDiagnostics : TransferListener {
         }
     }
     override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
-        if (isNetwork) synchronized(lock) { activeTransfers = (activeTransfers - 1).coerceAtLeast(0) }
+        if (!shouldCollect()) return
+        if (isNetwork) {
+            synchronized(lock) { activeTransfers = (activeTransfers - 1).coerceAtLeast(0) }
+            if (debugEnabled) DebugCenter.record(DebugCategory.PLAYBACK, "媒体网络传输结束")
+        }
     }
 
     private fun codecLabel(format: Format): String {
