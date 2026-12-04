@@ -1,5 +1,14 @@
 # 项目交接索引
 
+## 2026-12-04：v0.1.41 诊断页遥控器交互修复（当前待发布）
+
+- 版本：0.1.41 / versionCode 42；最终发布标记：`release: prepare v0.1.41 final`。
+- 根因：诊断页对 Material 3 Button/OutlinedButton/Switch 叠加额外 `.focusable()`，导致焦点节点与控件自身的可操作焦点不一致；同时缺少其他 TV 页面采用的焦点状态外观。
+- 修复：分类卡片使用单一可切换焦点目标；筛选/操作控件采用项目现有 `onFocusChanged + clickable + focusable` 模式；金色高对比焦点背景/边框、阴影、轻微放大；进入页面聚焦首个 DEBUG 类别。
+- 日志面板是明确可聚焦的滚动区域，使用遥控器上下键滚动并显示焦点边框。诊断采集和业务逻辑未更改。
+- 发布条件：最新 main 提交对应 Android CI 全绿；确认 v0.1.41 正式签名 APK、证书与 SHA-256 资产存在后才算发布完成。电视实机遥控器仍需验收。
+
+
 ## 2026-12-04：v0.1.40 诊断中心与侧栏适配
 
 - 版本：0.1.40 / versionCode 41；release marker：release: prepare v0.1.40 final。

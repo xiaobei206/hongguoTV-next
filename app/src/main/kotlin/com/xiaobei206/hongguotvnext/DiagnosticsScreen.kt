@@ -13,6 +13,8 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,21 +27,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,11 +48,23 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import com.xiaobei206.hongguotvnext.covers.CoverStore
 import com.xiaobei206.hongguotvnext.model.AppModel
@@ -64,6 +74,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+private val DiagnosticFocus = Color(0xFFF0B65A)
+private val DiagnosticFocusBorder = Color(0xFFFFF3DD)
 
 @Composable
 fun DiagnosticsScreen(
@@ -85,6 +98,9 @@ fun DiagnosticsScreen(
     var clearConfirmOpen by remember { mutableStateOf(false) }
     var resetConfirmOpen by remember { mutableStateOf(false) }
     var resetInProgress by remember { mutableStateOf(false) }
+    var logPanelFocused by remember { mutableStateOf(false) }
+    val logScrollState = rememberScrollState()
+    val firstCategoryFocusRequester = remember { FocusRequester() }
 
     val enabledCategories = buildSet {
         if (appDataEnabled) add(DebugCategory.APP_DATA)
@@ -115,7 +131,10 @@ fun DiagnosticsScreen(
     fun makeReport(snapshot: String, selected: Set<DebugCategory>): String =
         DebugCenter.buildReport(snapshot, selected)
 
-    LaunchedEffect(Unit) { refreshLogs() }
+    LaunchedEffect(Unit) {
+        refreshLogs()
+        runCatching { firstCategoryFocusRequester.requestFocus() }
+    }
 
     fun copyReport() {
         val snapshot = buildSnapshot()
@@ -157,7 +176,7 @@ fun DiagnosticsScreen(
     }
 
     Column(
-        Modifier.fillMaxSize().background(Color(0xFF0D131A)).padding(horizontal = 28.dp, vertical = 20.dp),
+        Modifier.fillMaxSize().background(Color(0xFF0D131A)).padding(horizontal = 28.dp, vertical = 20.dp).focusGroup(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
@@ -167,7 +186,7 @@ fun DiagnosticsScreen(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("设备诊断中心", color = Color(0xFFF3F6FA), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-                Text("按需采集 · 分类记录 · 一键取证", color = Color(0xFF9EACBA), fontSize = 14.sp)
+                Text("按需采集 · 分类记录 · 遥控器焦点清晰高亮", color = Color(0xFF9EACBA), fontSize = 14.sp)
             }
             Text(
                 if (enabledCategories.isEmpty()) "DEBUG 全部关闭" else "已开启 ${enabledCategories.size}/3 类",
@@ -178,15 +197,16 @@ fun DiagnosticsScreen(
         }
 
         Row(
-            Modifier.fillMaxWidth().weight(1f),
+            Modifier.fillMaxWidth().weight(1f).focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(Modifier.weight(1.08f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1.08f).fillMaxHeight().focusGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("DEBUG 采集管理", color = Color(0xFFF3F6FA), fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 DebugCategoryCard(
                     category = DebugCategory.APP_DATA,
                     checked = appDataEnabled,
                     description = "启动、页面、SDK、API、搜索、详情、封面、缓存与数据 · ${categoryCounts[DebugCategory.APP_DATA] ?: 0} 条",
+                    focusRequester = firstCategoryFocusRequester,
                     onCheckedChange = {
                         DebugCenter.setEnabled(DebugCategory.APP_DATA, it)
                         appDataEnabled = it
@@ -240,23 +260,19 @@ fun DiagnosticsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Button(
-                                onClick = ::runInstallCheck,
-                                modifier = Modifier.height(36.dp).focusable(),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDBA84C), contentColor = Color(0xFF17202A)),
-                            ) { Text("立即检测", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                            OutlinedButton(
-                                onClick = { openUnknownSourcesSettings(context) },
-                                modifier = Modifier.height(36.dp).focusable(),
-                                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
-                            ) { Text("授权设置", fontSize = 12.sp) }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.focusGroup()) {
+                            DiagnosticActionButton(label = "立即检测", onClick = ::runInstallCheck,
+                                modifier = Modifier.widthIn(min = 88.dp), height = 36.dp, primary = true,
+                                fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            DiagnosticActionButton(label = "授权设置", onClick = { openUnknownSourcesSettings(context) },
+                                modifier = Modifier.widthIn(min = 88.dp), height = 36.dp,
+                                enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O, fontSize = 12.sp)
                         }
                     }
                 }
             }
 
-            Column(Modifier.weight(1.5f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.weight(1.5f).fillMaxHeight().focusGroup(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("统一 DEBUG 日志", color = Color(0xFFF3F6FA), fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Text(
@@ -264,92 +280,88 @@ fun DiagnosticsScreen(
                         color = Color(0xFF9EACBA), fontSize = 13.sp,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    FilterChip(
-                        selected = selectedFilter == null,
-                        onClick = { selectedFilter = null },
-                        label = { Text("全部") },
-                    )
+                Row(modifier = Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    DiagnosticFilterButton(label = "全部", selected = selectedFilter == null,
+                        onClick = { selectedFilter = null })
                     DebugCategory.values().forEach { category ->
-                        FilterChip(
-                            selected = selectedFilter == category,
-                            onClick = { selectedFilter = if (selectedFilter == category) null else category },
-                            label = { Text(category.title) },
-                        )
+                        DiagnosticFilterButton(label = category.title, selected = selectedFilter == category,
+                            onClick = { selectedFilter = if (selectedFilter == category) null else category })
                     }
-                    OutlinedButton(onClick = ::refreshLogs, modifier = Modifier.height(40.dp).focusable()) {
-                        Text("刷新")
-                    }
+                    DiagnosticActionButton(label = "刷新", onClick = ::refreshLogs,
+                        modifier = Modifier.widthIn(min = 68.dp), height = 40.dp, fontSize = 13.sp)
                 }
                 Surface(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     color = Color(0xFF090F15),
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, Color(0xFF263646)),
+                    border = BorderStroke(if (logPanelFocused) 3.dp else 1.dp,
+                        if (logPanelFocused) DiagnosticFocusBorder else Color(0xFF263646)),
                 ) {
-                    if (visibleLogs.isEmpty()) {
-                        Box(Modifier.fillMaxSize().padding(18.dp), contentAlignment = Alignment.Center) {
-                            Text(
-                                if (logLines.isEmpty()) "暂无 DEBUG 事件\n开启对应分类后，事件会在这里按时间汇总。"
-                                else "当前筛选分类没有日志。",
-                                color = Color(0xFF8291A0), fontSize = 15.sp, lineHeight = 22.sp,
-                            )
-                        }
-                    } else {
-                        Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(logScrollState)
+                            .onFocusChanged { logPanelFocused = it.isFocused }
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown) false
+                                else when (event.key) {
+                                    Key.DirectionUp -> {
+                                        val current = logScrollState.value
+                                        if (current <= 0) false else {
+                                            scope.launch { logScrollState.animateScrollTo((current - 240).coerceAtLeast(0)) }
+                                            true
+                                        }
+                                    }
+                                    Key.DirectionDown -> {
+                                        val current = logScrollState.value
+                                        val maximum = logScrollState.maxValue
+                                        if (current >= maximum) false else {
+                                            scope.launch { logScrollState.animateScrollTo((current + 240).coerceAtMost(logScrollState.maxValue)) }
+                                            true
+                                        }
+                                    }
+                                    else -> false
+                                }
+                            }
+                            .focusable().padding(14.dp),
+                        verticalArrangement = if (visibleLogs.isEmpty()) Arrangement.Center else Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (visibleLogs.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
+                                Text(if (logLines.isEmpty()) "暂无 DEBUG 事件\n开启对应分类后，事件会在这里按时间汇总。"
+                                    else "当前筛选分类没有日志。",
+                                    color = Color(0xFF8291A0), fontSize = 15.sp, lineHeight = 22.sp)
+                            }
+                        } else {
                             visibleLogs.takeLast(700).forEach { line ->
-                                Text(
-                                    line,
-                                    color = Color(0xFFD2DCE6),
-                                    fontSize = 11.sp,
-                                    lineHeight = 15.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                )
+                                Text(line, color = Color(0xFFD2DCE6), fontSize = 11.sp, lineHeight = 15.sp,
+                                    fontFamily = FontFamily.Monospace)
                             }
                         }
                     }
                 }
                 Text(
-                    "日志分文件保存、界面按时间合并；复制/发送只包含当前开启的分类，并附加本次手动环境快照。",
+                    "日志框可用遥控器上下键滚动；当前焦点以金色高亮标出。复制/发送只包含当前开启的分类。",
                     color = Color(0xFF9EACBA), fontSize = 12.sp,
                 )
             }
         }
 
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().focusGroup(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedButton(onClick = { clearConfirmOpen = true }, modifier = Modifier.height(48.dp).focusable()) {
-                Text("清空全部日志")
-            }
-            OutlinedButton(onClick = { resetConfirmOpen = true }, modifier = Modifier.height(48.dp).focusable()) {
-                Text("更换匿名设备")
-            }
+            DiagnosticActionButton(label = "清空全部日志", onClick = { clearConfirmOpen = true },
+                modifier = Modifier.widthIn(min = 112.dp))
+            DiagnosticActionButton(label = "更换匿名设备", onClick = { resetConfirmOpen = true },
+                modifier = Modifier.widthIn(min = 112.dp))
             Spacer(Modifier.weight(1f))
-            Text(
-                transferState,
-                modifier = Modifier.weight(1.4f),
-                color = Color(0xFF9EACBA),
-                fontSize = 12.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Button(
-                onClick = ::copyReport,
-                modifier = Modifier.height(48.dp).focusable(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF31465B)),
-            ) { Text("复制报告") }
-            Button(
-                onClick = ::sendReport,
-                modifier = Modifier.height(48.dp).focusable(),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDBA84C), contentColor = Color(0xFF17202A)),
-            ) { Text("发送到开心果手机", fontWeight = FontWeight.Bold) }
-            OutlinedButton(onClick = onBack, modifier = Modifier.height(48.dp).focusable()) { Text("返回") }
+            Text(transferState, modifier = Modifier.weight(1.4f), color = Color(0xFF9EACBA),
+                fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            DiagnosticActionButton(label = "复制报告", onClick = ::copyReport,
+                modifier = Modifier.widthIn(min = 96.dp))
+            DiagnosticActionButton(label = "发送到开心果手机", onClick = ::sendReport,
+                modifier = Modifier.widthIn(min = 148.dp), primary = true, fontWeight = FontWeight.Bold)
+            DiagnosticActionButton(label = "返回", onClick = onBack, modifier = Modifier.widthIn(min = 72.dp))
         }
     }
 
@@ -359,7 +371,7 @@ fun DiagnosticsScreen(
             title = { Text("清空全部 DEBUG 日志？") },
             text = { Text("只删除三类 DEBUG 日志文件，不修改开关状态、收藏、历史、播放进度、匿名身份或其他应用数据。清理后会为当前开启的分类建立新的诊断会话。") },
             confirmButton = {
-                TextButton(onClick = {
+                DiagnosticActionButton(label = "确认清空", onClick = {
                     scope.launch {
                         withContext(Dispatchers.IO) { DebugCenter.clearAll() }
                         SdkDiagnostics.clear()
@@ -369,9 +381,12 @@ fun DiagnosticsScreen(
                         refreshLogs()
                         transferState = "日志已清空，新的诊断会话已开始"
                     }
-                }) { Text("确认清空") }
+                }, modifier = Modifier.widthIn(min = 92.dp), height = 44.dp, primary = true)
             },
-            dismissButton = { TextButton(onClick = { clearConfirmOpen = false }) { Text("取消") } },
+            dismissButton = {
+                DiagnosticActionButton(label = "取消", onClick = { clearConfirmOpen = false },
+                    modifier = Modifier.widthIn(min = 84.dp), height = 44.dp)
+            },
         )
     }
 
@@ -383,15 +398,14 @@ fun DiagnosticsScreen(
                 Text("将更换本电视的匿名身份。不会删除收藏、观看历史、播放进度、缓存或设置。注册失败时 SDK 会尝试恢复旧身份。")
             },
             confirmButton = {
-                TextButton(
+                DiagnosticActionButton(
+                    label = if (resetInProgress) "正在更换…" else "确认更换",
                     enabled = !resetInProgress,
                     onClick = {
                         if (!resetInProgress) scope.launch {
                             resetInProgress = true
                             DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：开始")
-                            val result = runCatching {
-                                model?.catalog?.resetDevice() ?: error("SDK 尚未初始化")
-                            }
+                            val result = runCatching { model?.catalog?.resetDevice() ?: error("SDK 尚未初始化") }
                             if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) SdkDiagnostics.recordManualReset(result.isSuccess)
                             resetStatus = result.fold(
                                 { "更换成功 · ${java.time.Instant.now()}" },
@@ -400,61 +414,129 @@ fun DiagnosticsScreen(
                             DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：$resetStatus")
                             resetInProgress = false
                             resetConfirmOpen = false
-                            Toast.makeText(
-                                context,
-                                if (result.isSuccess) "匿名设备更换成功" else "更换失败：${result.exceptionOrNull()?.message ?: "未知错误"}",
-                                Toast.LENGTH_LONG,
-                            ).show()
+                            Toast.makeText(context,
+                                if (result.isSuccess) "匿名设备更换成功" else "更换失败：${result.exceptionOrNull()?.message ?: "未知错误}",
+                                Toast.LENGTH_LONG).show()
                         }
                     },
-                ) { Text(if (resetInProgress) "正在更换…" else "确认更换") }
+                    modifier = Modifier.widthIn(min = 92.dp),
+                    height = 44.dp,
+                    primary = true,
+                )
             },
             dismissButton = {
-                TextButton(enabled = !resetInProgress, onClick = { resetConfirmOpen = false }) { Text("取消") }
+                DiagnosticActionButton(label = "取消", enabled = !resetInProgress,
+                    onClick = { resetConfirmOpen = false }, modifier = Modifier.widthIn(min = 84.dp), height = 44.dp)
             },
         )
     }
 }
 
 @Composable
-private fun DebugCategoryCard(
-    category: DebugCategory,
-    checked: Boolean,
-    description: String,
-    onCheckedChange: (Boolean) -> Unit,
-) {
+private fun DebugCategoryCard(category: DebugCategory, checked: Boolean, description: String,
+    focusRequester: FocusRequester? = null, onCheckedChange: (Boolean) -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
-        border = BorderStroke(1.dp, if (checked) Color(0xFF398767) else Color(0xFF263646)),
-        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .onFocusChanged { focused = it.isFocused }
+            .zIndex(if (focused) 1f else 0f)
+            .graphicsLayer { val scale = if (focused) 1.025f else 1f; scaleX = scale; scaleY = scale }
+            .shadow(if (focused) 6.dp else 0.dp, shape)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
+        colors = CardDefaults.cardColors(containerColor = if (focused) DiagnosticFocus else Color(0xFF151F2A)),
+        border = BorderStroke(if (focused) 3.dp else 1.dp, when {
+            focused -> DiagnosticFocusBorder
+            checked -> Color(0xFF398767)
+            else -> Color(0xFF263646)
+        }),
+        shape = shape,
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(category.title, color = Color(0xFFF3F6FA), fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    description,
-                    color = Color(0xFF9EACBA),
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Text(category.title, color = if (focused) Color(0xFF17202A) else Color(0xFFF3F6FA),
+                    fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text(description, color = if (focused) Color(0xFF26313B) else Color(0xFF9EACBA),
+                    fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                modifier = Modifier.size(width = 52.dp, height = 36.dp).focusable(),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = Color(0xFF10251C),
-                    checkedTrackColor = Color(0xFF65D6A5),
-                    uncheckedThumbColor = Color(0xFFCBD4DC),
-                    uncheckedTrackColor = Color(0xFF465361),
-                ),
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Box(Modifier.size(width = 54.dp, height = 30.dp)
+                    .background(when {
+                        focused && checked -> Color(0xFF27674E)
+                        checked -> Color(0xFF65D6A5)
+                        else -> Color(0xFF465361)
+                    }, CircleShape).padding(3.dp),
+                    contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
+                    Box(Modifier.size(22.dp).background(if (focused) Color(0xFF17202A) else Color(0xFFF3F6FA), CircleShape))
+                }
+                Text(if (checked) "已开启" else "已关闭", color = when {
+                    focused -> Color(0xFF17202A)
+                    checked -> Color(0xFF65D6A5)
+                    else -> Color(0xFF9EACBA)
+                }, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticFilterButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(50)
+    Surface(
+        modifier = Modifier.height(40.dp).onFocusChanged { focused = it.isFocused }
+            .zIndex(if (focused) 1f else 0f)
+            .graphicsLayer { val scale = if (focused) 1.045f else 1f; scaleX = scale; scaleY = scale }
+            .shadow(if (focused) 5.dp else 0.dp, shape).clickable(onClick = onClick).focusable(),
+        shape = shape,
+        color = when { focused -> DiagnosticFocus; selected -> Color(0xFF2B5E49); else -> Color(0xFF1A2632) },
+        contentColor = when { focused -> Color(0xFF17202A); selected -> Color(0xFFE4FFF3); else -> Color(0xFFD6E0EA) },
+        border = BorderStroke(if (focused) 3.dp else 1.dp, when {
+            focused -> DiagnosticFocusBorder
+            selected -> Color(0xFF65D6A5)
+            else -> Color(0xFF344454)
+        }),
+    ) {
+        Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            Text(if (selected) "✓ $label" else label,
+                color = if (focused) Color(0xFF17202A) else if (selected) Color(0xFFE4FFF3) else Color(0xFFD6E0EA),
+                fontSize = 12.sp, fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticActionButton(
+    label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    primary: Boolean = false, height: Dp = 48.dp, fontSize: TextUnit = 14.sp,
+    fontWeight: FontWeight = FontWeight.SemiBold,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(11.dp)
+    Surface(
+        modifier = modifier.height(height).onFocusChanged { focused = it.isFocused }
+            .zIndex(if (focused) 1f else 0f)
+            .graphicsLayer { val scale = if (focused) 1.035f else 1f; scaleX = scale; scaleY = scale }
+            .shadow(if (focused) 5.dp else 0.dp, shape)
+            .clickable(enabled = enabled, onClick = onClick).focusable(enabled = enabled),
+        shape = shape,
+        color = when { !enabled -> Color(0xFF303B45); focused -> DiagnosticFocus; primary -> Color(0xFFDBA84C); else -> Color(0xFF1A2632) },
+        contentColor = if (focused || primary) Color(0xFF17202A) else Color(0xFFEAF1F7),
+        border = BorderStroke(if (focused) 3.dp else 1.dp, when {
+            focused -> DiagnosticFocusBorder
+            primary -> Color(0xFFDBA84C)
+            else -> Color(0xFF465361)
+        }),
+    ) {
+        Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            Text(label, color = when {
+                !enabled -> Color(0xFF9EACBA)
+                focused || primary -> Color(0xFF17202A)
+                else -> Color(0xFFEAF1F7)
+            }, fontSize = fontSize, fontWeight = if (focused) FontWeight.Bold else fontWeight,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
