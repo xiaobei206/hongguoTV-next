@@ -109,7 +109,7 @@ fun DiagnosticsScreen(
         covers = covers,
         installCheckSummary = installCheckSummary,
         resetStatus = resetStatus,
-        includePlayback = DebugCategory.PLAYBACK in enabledCategories,
+        categories = enabledCategories,
     )
 
     fun makeReport(snapshot: String, selected: Set<DebugCategory>): String =
@@ -151,7 +151,8 @@ fun DiagnosticsScreen(
             val result = withContext(Dispatchers.IO) { inspectInstallEnvironment(context) }
             installCheckSummary = result
             DebugCenter.record(DebugCategory.UPDATE_INSTALL, "手动安装环境检测完成：${result.replace('\n', ' ')}")
-            transferState = "安装环境检测已完成"
+            transferState = if (updateInstallEnabled) "安装检测完成，结果已纳入 DEBUG"
+                else "检测完成；开启「更新与安装」DEBUG 后再复制/发送才能附带这份结果"
         }
     }
 
@@ -459,7 +460,7 @@ private fun buildDeviceSnapshot(
     covers: CoverStore?,
     installCheckSummary: String,
     resetStatus: String,
-    includePlayback: Boolean,
+    categories: Set<DebugCategory>,
 ): String {
     val configuration = context.resources.configuration
     val metrics = context.resources.displayMetrics
@@ -477,12 +478,18 @@ private fun buildDeviceSnapshot(
         appendLine("Build: ${Build.DISPLAY}")
         appendLine("当前应用窗口: ${windowPx}px / ${dp}dp")
         appendLine("显示密度: density=${String.format(Locale.US, "%.2f", metrics.density)}, densityDpi=${metrics.densityDpi}")
-        appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")
-        appendLine("播放状态: ${model?.player?.state ?: "不可用"}")
-        appendLine("匿名身份手动操作: $resetStatus")
-        appendLine("封面诊断: ${covers?.diagnosticSummary() ?: "封面服务不可用"}")
-        appendLine("安装环境最近检测: $installCheckSummary")
-        if (includePlayback) appendLine("播放运行快照: ${runCatching { PlaybackDiagnostics.snapshot() }.getOrNull()}")
+        if (DebugCategory.APP_DATA in categories) {
+            appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")
+            appendLine("匿名身份手动操作: $resetStatus")
+            appendLine("封面诊断: ${covers?.diagnosticSummary() ?: "封面服务不可用"}")
+        }
+        if (DebugCategory.PLAYBACK in categories) {
+            appendLine("播放状态: ${model?.player?.state ?: "不可用"}")
+            appendLine("播放运行快照: ${runCatching { PlaybackDiagnostics.snapshot() }.getOrNull()}")
+        }
+        if (DebugCategory.UPDATE_INSTALL in categories) {
+            appendLine("安装环境最近检测: $installCheckSummary")
+        }
         appendLine("系统安装器诊断只反映应用可见的 PackageManager 查询结果，不代表能够读取厂商文件管理器内部日志。")
     }
 }

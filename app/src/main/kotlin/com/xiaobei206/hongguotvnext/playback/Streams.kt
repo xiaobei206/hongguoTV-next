@@ -11,7 +11,7 @@ import com.xiaobei206.hongguotvnext.cenc.Layout
 import com.xiaobei206.hongguotvnext.model.PlaybackLabConfig
 import com.xiaobei206.hongguotvnext.model.PlaybackLabStats
 import com.xiaobei206.hongguotvnext.model.Streams
-import com.xiaobei206.hongguotvnext.model.debugLog
+import com.xiaobei206.hongguotvnext.model.playbackDebugLog
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -103,7 +103,7 @@ class StreamSource(
             } catch (e: InterruptedIOException) {
                 throw e
             } catch (e: IOException) {
-                debugLog { "stream: ${Uri.parse(source).host}: $e" }
+                playbackDebugLog { "stream: ${Uri.parse(source).host}: $e" }
                 last = e
             } catch (e: RuntimeException) {
                 debugLog { "stream: ${Uri.parse(source).host}: $e" }

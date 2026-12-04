@@ -242,6 +242,10 @@ object DebugCenter {
     private fun sanitize(input: String): String {
         var value = input.replace('\r', ' ').replace('\n', ' ').trim()
         value = Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+").replace(value, "$1?<query-redacted>")
+        value = Regex("(?i)(device[_ -]?id|profile[_ -]?id|anonymous[_ -]?(?:id|device)|identity)(\\s*[:=]\\s*)[^\\s,;]+")
+            .replace(value, "$1$2<redacted>")
+        value = Regex("\\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\b")
+            .replace(value, "<id-redacted>")
         value = Regex("(?i)(authorization|cookie|token|password|secret|signature|sign)(\\s*[:=]\\s*)[^\\s,;]+")
             .replace(value, "$1$2<redacted>")
         value = Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*").replace(value, "$1<redacted>")

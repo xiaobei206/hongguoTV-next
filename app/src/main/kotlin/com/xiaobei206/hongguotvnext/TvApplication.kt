@@ -70,9 +70,14 @@ class TvApplication : Application() {
                     retryAttempts = 3,
                     deviceResets = 3,
                     logger = { line ->
-                        if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
-                            SdkDiagnostics.record(line)
-                            DebugCenter.record(DebugCategory.APP_DATA, "SDK: $line")
+                        val playbackEvent = line.startsWith("playback ", ignoreCase = true) ||
+                            line.contains("/player/", ignoreCase = true) ||
+                            line.contains("VideoTab", ignoreCase = true) ||
+                            line.contains("resolvePlayback", ignoreCase = true)
+                        val category = if (playbackEvent) DebugCategory.PLAYBACK else DebugCategory.APP_DATA
+                        if (DebugCenter.isEnabled(category)) {
+                            if (category == DebugCategory.APP_DATA) SdkDiagnostics.record(line)
+                            DebugCenter.record(category, "SDK: $line")
                             if (debug) Log.d("HongguoTVNext-SDK", line)
                         }
                     },
