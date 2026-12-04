@@ -216,36 +216,41 @@ fun DiagnosticsScreen(
                     },
                 )
                 Card(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
                     border = BorderStroke(1.dp, Color(0xFF263646)),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("更新安装专项检测", color = Color(0xFFF3F6FA), fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text(
-                            "手动读取本应用安装授权、设置入口、系统安装器解析结果和用户限制；不会自动弹出安装。",
-                            color = Color(0xFF9EACBA), fontSize = 13.sp,
-                        )
-                        Text(
-                            installCheckSummary,
-                            color = Color(0xFFD6E0EA),
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("更新安装专项检测", color = Color(0xFFF3F6FA), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "手动读取本应用安装授权、系统安装器和可见限制",
+                                color = Color(0xFF9EACBA), fontSize = 11.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                if (installCheckSummary == "尚未执行更新安装专项检测") "按需检测，不自动启动安装"
+                                else installCheckSummary.replace('\n', ' '),
+                                color = Color(0xFFD6E0EA), fontSize = 10.sp, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Button(
                                 onClick = ::runInstallCheck,
-                                modifier = Modifier.weight(1f).height(42.dp).focusable(),
+                                modifier = Modifier.height(36.dp).focusable(),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDBA84C), contentColor = Color(0xFF17202A)),
-                            ) { Text("立即检测", fontWeight = FontWeight.Bold) }
+                            ) { Text("立即检测", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                             OutlinedButton(
                                 onClick = { openUnknownSourcesSettings(context) },
-                                modifier = Modifier.weight(1f).height(42.dp).focusable(),
+                                modifier = Modifier.height(36.dp).focusable(),
                                 enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O,
-                            ) { Text("打开授权设置") }
+                            ) { Text("授权设置", fontSize = 12.sp) }
                         }
                     }
                 }
@@ -425,24 +430,24 @@ private fun DebugCategoryCard(
         shape = RoundedCornerShape(14.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(category.title, color = Color(0xFFF3F6FA), fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                Text(description, color = Color(0xFF9EACBA), fontSize = 12.sp, lineHeight = 16.sp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(category.title, color = Color(0xFFF3F6FA), fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    if (checked) "正在记录" else "已关闭 · 不采集",
-                    color = if (checked) Color(0xFF65D6A5) else Color(0xFF8291A0),
+                    description,
+                    color = Color(0xFF9EACBA),
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
-                modifier = Modifier.size(width = 54.dp, height = 40.dp).focusable(),
+                modifier = Modifier.size(width = 52.dp, height = 36.dp).focusable(),
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color(0xFF10251C),
                     checkedTrackColor = Color(0xFF65D6A5),
