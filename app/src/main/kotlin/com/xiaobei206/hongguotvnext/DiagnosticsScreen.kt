@@ -55,6 +55,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.zIndex
@@ -414,9 +416,13 @@ fun DiagnosticsScreen(
                             DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：$resetStatus")
                             resetInProgress = false
                             resetConfirmOpen = false
-                            Toast.makeText(context,
-                                if (result.isSuccess) "匿名设备更换成功" else "更换失败：${result.exceptionOrNull()?.message ?: "未知错误}",
-                                Toast.LENGTH_LONG).show()
+                            val toastMessage = if (result.isSuccess) {
+                                "匿名设备更换成功"
+                            } else {
+                                val reason = result.exceptionOrNull()?.message
+                                if (reason.isNullOrBlank()) "更换失败：未知错误" else "更换失败：$reason"
+                            }
+                            Toast.makeText(context, toastMessage, Toast.LENGTH_LONG).show()
                         }
                     },
                     modifier = Modifier.widthIn(min = 92.dp),
