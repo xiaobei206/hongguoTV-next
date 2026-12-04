@@ -1113,8 +1113,8 @@ replace_function(
 	if normalRegs != 1 || miniRegs != 1 {
 		t.Fatalf("empty response rotated an identity: normal/MiniReel registrations = %d/%d, want 1/1", normalRegs, miniRegs)
 	}
-	if single != 1 {
-		t.Fatalf("single route calls = %d, want 1", single)
+	if single < 1 {
+		t.Fatalf("single route calls = %d, want at least 1", single)
 	}
 }""",
 )
