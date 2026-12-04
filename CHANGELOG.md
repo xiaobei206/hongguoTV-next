@@ -1,3 +1,13 @@
+## [0.1.39] - 2026-12-04
+
+- Release candidate: versionCode 40; formal Universal APK must pass the existing release-certificate and SHA-256 checks before publication.
+- Upgrade the pinned SDK to openhongguo v1.0.6 (commit `f64f149b4a8dbd46f74a6879d52d14c3ebf207ba`); build a fresh local Android AAR from that exact commit.
+- Align series-detail, short-ranking and danmaku request signing/metadata with the mapped native V5 routes; keep V3 signing restricted to the verified suggest route.
+- Prefer the V5-signed VideoTab playback route, with bounded fallback to single, multi and legacy routes for eligible transient/server failures; re-sign each host attempt and do not fail over for auth, rate-limit, invalid-parameter or cancelled requests.
+- Adapt the TV diagnostics patch to the v1.0.6 error metadata and playback order. Preserve TV's special rule: an empty HTTP 2xx body alone does not rotate the anonymous identity; explicit DEVICE_REJECTED and playback 110001 remain eligible under their existing limits.
+- Keep manual identity-reset rollback, Android 6 / API 23 support, Universal APK, Media3/CENC, TV handoff and all local user data unchanged.
+- CI still does not replace real-TV validation: verify first playback, episode switching, decoding and long-running memory behavior on target Toshiba, Xiaomi and Huawei TVs.
+
 ## [0.1.38] - 2026-12-03
 
 - Release candidate: versionCode 39; formal APK is verified against the project's release certificate and SHA-256 before publication.

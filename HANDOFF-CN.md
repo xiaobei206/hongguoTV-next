@@ -1,8 +1,15 @@
 # 项目交接索引
 
+## 2026-12-04：v0.1.39 / openhongguo v1.0.6 升级
+
+- 正式构建固定自有 `openhongguo v1.0.6`，源码提交 `f64f149b4a8dbd46f74a6879d52d14c3ebf207ba`；CI 从该 commit 编译 Android AAR。
+- SDK 现在优先尝试 V5 签名的 VideoTab 路由，再有限回退 single / multi / legacy。TV 补丁已删除旧的“multi 失败后再调用 VideoTab”插桩，避免与 SDK 新顺序冲突。
+- 保留 TV 的空 HTTP 2xx 不自动轮换匿名身份规则；播放 110001 与明确 DEVICE_REJECTED 继续按 SDK 上限/既有策略处理。
+- 本轮尚待 GitHub Actions 的 SDK/mobile-core、App 单测、Lint、ABI/JNI、APK、正式签名与 SHA-256 全链路验证；CI 成功后还需在东芝、小米和华为电视实测首播、切集及长期播放。
+
 - **仓库：** https://github.com/xiaobei206/hongguoTV-next
 - **主分支：** `main`
-- **版本：** `0.1.37` / versionCode 38（openhongguo v1.0.4；播放 110001 身份轮换；待最终 CI/Release 与电视实机复验）
+- **版本：** `0.1.39` / versionCode 40（openhongguo v1.0.6；VideoTab 优先播放与有界路由回退；待本轮 CI/Release 和电视实机复验）
 - **兼容策略：** 一个代码库、一个 Universal APK；当前目标 minSdk API 23，不预先拆分 Legacy / Standard。
 - **应用 ID：** `com.xiaobei206.hongguotvnext`
 - **参考项目：** [开心果 Android](https://github.com/xiaobei206/kaixinguo-android)；旧 TV 只读参考：[hongguoTV](https://github.com/xiaobei206/hongguoTV)
