@@ -158,12 +158,29 @@ fun DiagnosticsScreen(
             transferState = "正在整理报告并搜索开心果手机…"
             val result = runCatching {
                 val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
-                PhoneDiagnosticClient.sendToAll(context, report)
+                PhoneDiagnosticClient.sendToAll(context, report) { line ->
+                    if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
+                        DebugCenter.record(DebugCategory.APP_DATA, "诊断发送: $line")
+                    }
+                }
             }
             transferState = result.fold(
-                { "发现 ${it.found} 台手机，成功发送 ${it.delivered} 台；失败：${it.failures.joinToString().ifBlank { "无" }}" },
+                {
+                    val recent = when {
+                        it.preferredHost == null -> "没有历史接力地址"
+                        it.preferredMatched -> "已优先匹配最近投屏手机 ${it.preferredHost}"
+                        else -> "最近投屏手机 ${it.preferredHost} 未匹配，已回退扫描"
+                    }
+                    val delivery = if (it.delivered > 0) {
+                        "已收到手机回执：${it.attemptedServiceName ?: "开心果"}"
+                    } else {
+                        "未收到手机回执"
+                    }
+                    "扫描 ${it.scanDurationMs}ms · 发现 ${it.found} 个接收端 · $recent · $delivery · 失败：${it.failures.joinToString().ifBlank { "无" }}"
+                },
                 { "发送失败：${it.message ?: it.javaClass.simpleName}" },
             )
+            refreshLogs()
         }
     }
 
@@ -571,9 +588,12 @@ private fun buildDeviceSnapshot(
         appendLine("Build: ${Build.DISPLAY}")
         appendLine("当前应用窗口: ${windowPx}px / ${dp}dp")
         appendLine("显示密度: density=${String.format(Locale.US, "%.2f", metrics.density)}, densityDpi=${metrics.densityDpi}")
+        appendLine("当前网络: ${networkDiagnosticSummary(context)}")
         if (DebugCategory.APP_DATA in categories) {
             appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")
             appendLine("匿名身份手动操作: $resetStatus")
+            appendLine("最近成功接力手机 IP: ${TvHandoffServer.lastHandoffPhoneHost(context) ?: "无记录"}")
+            appendLine("最近成功接力时间: ${TvHandoffServer.lastHandoffPhoneAt(context)?.let { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date(it)) } ?: "无记录"}")
             appendLine("封面诊断: ${covers?.diagnosticSummary() ?: "封面服务不可用"}")
         }
         if (DebugCategory.PLAYBACK in categories) {
@@ -636,6 +656,27 @@ private fun inspectInstallEnvironment(context: Context): String {
         append("注意：以上结果不能证明或排除 TCL/Huawei 厂商系统额外限制。")
     }
 }
+
+
+private fun networkDiagnosticSummary(context: Context): String = runCatching {
+    val manager = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        ?: return@runCatching "connectivity_manager=unavailable"
+    val network = manager.activeNetwork ?: return@runCatching "active_network=none"
+    val capabilities = manager.getNetworkCapabilities(network)
+    val links = manager.getLinkProperties(network)
+    val transports = buildList {
+        if (capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true) add("wifi")
+        if (capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("ethernet")
+        if (capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true) add("vpn")
+        if (capabilities?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("cellular")
+    }.ifEmpty { listOf("unknown") }
+    val dns = links?.dnsServers.orEmpty().mapNotNull { it.hostAddress?.substringBefore('%') }
+        .distinct().joinToString(",").ifBlank { "none" }
+    "transports=${transports.joinToString("+")}, internet=${capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)}, " +
+        "validated=${capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)}, " +
+        "interface=${links?.interfaceName ?: "none"}, dns=$dns"
+}.getOrElse { "network_snapshot_failed=${it.javaClass.name}" }
+
 
 private fun openUnknownSourcesSettings(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
