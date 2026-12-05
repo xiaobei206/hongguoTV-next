@@ -177,7 +177,7 @@ replace_once(
 replace_once(
     "sdk/client.go",
     "\"net/url\"",
-    "\"net\"\n\t\"net/url\"",
+    "\"net\"\n\t\"net/url\"\n\t\"syscall\"",
 )
 
 replace_once(
@@ -208,8 +208,13 @@ func transportCauseSummary(err error) string {
 		networkOp = opErr.Op
 	}
 	timeout := errors.As(err, &networkErr) && networkErr.Timeout()
-	return fmt.Sprintf("cause_types=%s dns_error=%t timeout=%t network_op=%s",
-		strings.Join(chain, "<-"), dns, timeout, networkOp)
+	// Inspect text only to derive booleans; never log raw Error() text.
+	safeText := strings.ToLower(err.Error())
+	tlsHint := strings.Contains(safeText, "tls") || strings.Contains(safeText, "certificate")
+	connectionRefused := errors.Is(err, syscall.ECONNREFUSED)
+	networkUnreachable := errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EHOSTUNREACH)
+	return fmt.Sprintf("cause_types=%s dns_error=%t timeout=%t tls_hint=%t connection_refused=%t network_unreachable=%t network_op=%s",
+		strings.Join(chain, "<-"), dns, timeout, tlsHint, connectionRefused, networkUnreachable, networkOp)
 }
 
 func isPlaybackRequest(rawURL string) bool {""",
@@ -942,6 +947,7 @@ with (ROOT / "sdk/transport_diagnostic_test.go").open("w", encoding="utf-8") as 
     f.write("""package sdk
 
 import (
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
@@ -971,12 +977,27 @@ func TestTransportCauseSummaryClassifiesDNSWithoutRawError(t *testing.T) {
 		Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "private.example"}},
 	}
 	got := transportCauseSummary(err)
-	for _, want := range []string{"dns_error=true", "timeout=false", "network_op=dial", "*net.DNSError"} {
+	for _, want := range []string{"dns_error=true", "timeout=false", "tls_hint=false", "connection_refused=false", "network_unreachable=false", "network_op=dial", "*net.DNSError"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("summary %q missing %q", got, want)
 		}
 	}
 	if strings.Contains(got, "private.example") || strings.Contains(got, "secret") || strings.Contains(got, "no such host") {
+		t.Fatalf("summary leaked raw network error: %q", got)
+	}
+}
+
+func TestTransportCauseSummaryClassifiesTLSWithoutRawError(t *testing.T) {
+	err := &url.Error{
+		Op: "Get",
+		URL: "https://example.test/reading/register?sig=secret",
+		Err: fmt.Errorf("TLS handshake failed for private details"),
+	}
+	got := transportCauseSummary(err)
+	if !strings.Contains(got, "tls_hint=true") {
+		t.Fatalf("summary %q missed TLS classification", got)
+	}
+	if strings.Contains(got, "secret") || strings.Contains(got, "private details") || strings.Contains(got, "TLS handshake failed") {
 		t.Fatalf("summary leaked raw network error: %q", got)
 	}
 }
@@ -988,7 +1009,7 @@ func TestTransportCauseSummaryClassifiesTimeoutWithoutRawError(t *testing.T) {
 		Err: &net.OpError{Op: "dial", Net: "tcp", Err: diagnosticTimeoutError{}},
 	}
 	got := transportCauseSummary(err)
-	for _, want := range []string{"dns_error=false", "timeout=true", "network_op=dial"} {
+	for _, want := range []string{"dns_error=false", "timeout=true", "tls_hint=false", "connection_refused=false", "network_unreachable=false", "network_op=dial"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("summary %q missing %q", got, want)
 		}
