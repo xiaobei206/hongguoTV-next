@@ -1,6 +1,19 @@
 # 红果 TV Next 当前交接状态
 
-### 2026-12-05 · v0.1.44 候选（接力手机优先与网络 DEBUG 增强，CI/Release 待验证）
+### 2026-12-05 · v0.1.45 候选（Actions Secrets 签名与 OTA TLS 兼容）
+
+- 版本：0.1.45 / versionCode 46；沿用正式发布证书指纹 `ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34`，不改变既有安装签名身份。
+- 正式签名不再读取仓库根目录 JKS/properties；GitHub Actions 从 RELEASE_KEYSTORE_BASE64、RELEASE_KEYSTORE_PASSWORD、RELEASE_KEY_ALIAS、RELEASE_KEY_PASSWORD 四项 Secrets 解码到 runner 临时路径 `app/release.jks`。Gradle 从 RELEASE_KEYSTORE_PATH 等环境变量读取，作业 always cleanup 删除临时 JKS。
+- 删除根目录 `hongguoTV-next-release.jks` 与 `signing-secrets.txt`；`.gitignore` 忽略所有 `*.jks` 和 `signing-secrets.txt`。历史提交此前公开的文件不会因当前分支删除而消失，安全事件仍需单独评估。
+- 更新器由 HttpURLConnection 自动重定向改为手工 HTTPS 重定向，限制 GitHub API、github.com、release-assets.githubusercontent.com、objects.githubusercontent.com，限制 443 和无 URL userinfo；下载仍执行 official Release SHA-256。
+- TLS 信任先走 Android 系统 CA，失败时才尝试经过运行时 SHA-256 指纹校验的 ISRG Root X1；client certificate trust 不扩展、hostname verification 保留、不忽略 SSL 错误。
+- 更新 DEBUG 开启时记录 API/checksum/APK 等阶段、最终主机、Android API、异常类型链与 TLS/DNS/timeout 分类，不记录 query/signature URL。
+- 新增 UpdateTls trust manager 与 GitHub redirect policy tests；CI 同时核验 PEM 的公开根证书 SHA-256 指纹。
+- 发布门禁：当前 main 对应 CI 全绿、正式 APK 签名证书指纹一致、APK SHA-256 通过，publisher 将 tag 固定到实际 CI 源 commit 后再创建 Release。实机下载与安装仍需目标电视验收。
+- 本版不升级 openhongguo SDK，不更改 Android minSdk 23、applicationId、用户本地数据或播放状态机。
+
+
+### 2026-12-05 · v0.1.44（接力手机优先与网络 DEBUG 增强；本版已从旧候选推进）
 
 - 版本目标：0.1.44 / versionCode 45；SDK 仍固定自有 openhongguo v1.0.7 commit d4080728a1ee077ac776314e3a33b9d9b39b1146。
 - TV 成功接受手机接力后，保存远端手机 IP/时间；DEBUG 发送继续扫描全体开心果接收端，历史 IP 匹配者优先，其余发现结果作为回退。

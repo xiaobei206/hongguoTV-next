@@ -1,3 +1,15 @@
+## 2026-12-05：v0.1.45 候选——Actions Secrets 签名迁移与老 Android TV OTA TLS
+
+- 按用户提供的四项 GitHub Actions Secrets 迁移正式签名：RELEASE_KEYSTORE_BASE64、RELEASE_KEYSTORE_PASSWORD、RELEASE_KEY_ALIAS、RELEASE_KEY_PASSWORD。
+- CI 在 Gradle 编译前解码到 runner 临时文件 app/release.jks；正式 Gradle 任务只从 RELEASE_KEYSTORE_PATH、RELEASE_KEYSTORE_PASSWORD、RELEASE_KEY_ALIAS、RELEASE_KEY_PASSWORD 环境变量读取签名配置；作业 always cleanup 删除 JKS。
+- 移除根目录 hongguoTV-next-release.jks 与 signing-secrets.txt，.gitignore 忽略 *.jks 和 signing-secrets.txt；正式签名证书指纹固定不变，避免 Android 6 老电视无法覆盖安装。
+- OTA 更新器显式跟随 GitHub HTTPS 重定向，并对协议、443 端口、authority 和主机白名单做校验；API、Release 页面、SHA 清单与 APK 下载均走同一策略。
+- TLS 使用系统默认信任库优先策略；平台不能验证时才尝试 ISRG Root X1 补充根证书。运行时对证书做 SHA-256 pinning；不放弃证书链验证、hostname verification 或 APK SHA-256 检查。
+- 在 UPDATE_INSTALL DEBUG 开启时记录失败 stage、最终 host、Android API、异常类链及 tls/dns/timeout 标记；不记录查询参数、签名或原始 URL。默认关闭时不新增持久化行为。
+- 增加信任回退与重定向白名单测试，CI 检查 Root X1 PEM 的固定 SHA-256 指纹。
+- 后续需以实际 Actions 结果核实 Secrets 存在、JKS 可解锁、正式证书指纹与原版本一致；CI 成功后仍需东芝电视实际 OTA 下载、校验、安装器验收。
+- 重要安全边界：根密钥曾进入公开 Git 历史；当前分支删除和改用 Actions Secrets 不会清除历史公开副本。保留原证书是老电视覆盖升级的兼容要求，历史泄露处置与签名迁移应作为独立事项继续跟进。
+
 ## 2026-12-05：v0.1.44 候选——接力手机优先与网络诊断增强
 
 - 根据真实诊断记录，匿名注册失败发生在 SDK transport failure，且片库 Feed 请求也同时传输失败；当前证据不足以认定服务端拒绝身份。SDK 原来的错误信息丢弃 DNS/TCP/TLS 等底层分类，故本候选为所有 API 的传输失败补充脱敏错误类型、DNS/timeout/op、尝试次数及耗时。

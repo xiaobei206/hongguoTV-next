@@ -13,8 +13,13 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.net.HttpURLConnection
 import java.net.URL
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
 import java.security.MessageDigest
 
 internal data class AppUpdateInfo(
@@ -42,11 +47,11 @@ internal object AppUpdateManager {
     private const val MAX_APK_BYTES = 160L * 1024L * 1024L
     private const val USER_AGENT = "hongguoTV-next-update-checker"
 
-    fun checkLatest(currentVersion: String): AppUpdateInfo {
+    fun checkLatest(context: Context, currentVersion: String): AppUpdateInfo {
         val apiText = try {
-            readText(RELEASE_API, "application/vnd.github+json", 64 * 1024)
+            readText(context, RELEASE_API, "application/vnd.github+json", 64 * 1024, "release_api_check")
         } catch (apiError: IOException) {
-            return checkLatestFromReleasePage(currentVersion, apiError)
+            return checkLatestFromReleasePage(context, currentVersion, apiError)
         }
         val json = JSONObject(apiText)
         require(!json.optBoolean("draft", false)) { "GitHub 返回了草稿版本，暂时无法检查更新" }
@@ -79,8 +84,8 @@ internal object AppUpdateManager {
                 "Release 缺少通用正式签名 APK"
             }
             require(!checksumUrl.isNullOrBlank()) { "Release 缺少 SHA-256 校验文件" }
-            require(apkUrl.startsWith("https://github.com/")) { "APK 下载地址不是可信的 GitHub 地址" }
-            require(checksumUrl.startsWith("https://github.com/")) { "校验文件地址不是可信的 GitHub 地址" }
+            requireOfficialReleaseAsset(apkUrl, tag, apkName)
+            requireOfficialReleaseAsset(checksumUrl, tag, "hongguoTV-next-$tag-RELEASE-SHA256SUMS.txt")
         }
 
         return AppUpdateInfo(
@@ -94,20 +99,14 @@ internal object AppUpdateManager {
         )
     }
 
-    private fun checkLatestFromReleasePage(currentVersion: String, apiError: IOException): AppUpdateInfo {
-        val connection = (URL(LATEST_RELEASE_PAGE).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "text/html")
-        }
+    private fun checkLatestFromReleasePage(
+        context: Context,
+        currentVersion: String,
+        apiError: IOException,
+    ): AppUpdateInfo {
+        val response = openGithubResponse(context, LATEST_RELEASE_PAGE, "text/html", "latest_release_page_fallback")
         try {
-            val status = connection.responseCode
-            if (status !in 200..299) throw IOException("HTTP $status")
-            val finalUrl = connection.url
-            val tag = parseLatestReleaseTag(finalUrl)
+            val tag = parseLatestReleaseTag(response.finalUrl)
             val version = tag.removePrefix("v")
             val updateAvailable = compareVersions(version, currentVersion) > 0
             val apkName = "hongguoTV-next-$tag-universal-release-signed.apk"
@@ -116,28 +115,20 @@ internal object AppUpdateManager {
             val checksumUrl = "$RELEASE_DOWNLOAD_BASE/$tag/$checksumName"
             return AppUpdateInfo(
                 version = version,
-                releasePageUrl = finalUrl.toString(),
+                releasePageUrl = response.finalUrl.toString(),
                 releaseNotes = "已使用 GitHub 官方 Release 页面备用方式完成版本检查；API 回退原因：${apiError.javaClass.simpleName}。",
                 apkFileName = if (updateAvailable) apkName else "",
                 apkUrl = if (updateAvailable) apkUrl else "",
                 checksumUrl = if (updateAvailable) checksumUrl else "",
                 updateAvailable = updateAvailable,
             )
-        } catch (fallbackError: Exception) {
-            val apiDetail = apiError.message.orEmpty().replace(Regex("[\\r\\n]+"), " ").take(180)
-            val fallbackDetail = fallbackError.message.orEmpty().replace(Regex("[\\r\\n]+"), " ").take(180)
-            throw IOException(
-                "GitHub API 查询失败（${apiError.javaClass.simpleName}: $apiDetail）；" +
-                    "官方 Release 页面备用查询也失败（${fallbackError.javaClass.simpleName}: $fallbackDetail）",
-                fallbackError,
-            )
         } finally {
-            connection.disconnect()
+            response.connection.disconnect()
         }
     }
 
     internal fun parseLatestReleaseTag(finalUrl: URL): String {
-        require(finalUrl.protocol.equals("https", ignoreCase = true)) { "Release 页面不是 HTTPS" }
+        UpdateTls.validateGithubHttpsUrl(finalUrl)
         require(finalUrl.host.equals("github.com", ignoreCase = true)) { "Release 页面不是 github.com" }
         val parts = finalUrl.path.trimEnd('/').split("/")
         require(
@@ -154,13 +145,26 @@ internal object AppUpdateManager {
         return tag
     }
 
+    private fun requireOfficialReleaseAsset(urlValue: String, tag: String, fileName: String) {
+        val url = UpdateTls.validateGithubHttpsUrl(URL(urlValue))
+        val expectedPath = "/xiaobei206/hongguoTV-next/releases/download/$tag/$fileName"
+        require(url.host.equals("github.com", ignoreCase = true) && url.path == expectedPath) {
+            "Release 附件地址不是此仓库对应版本的官方 GitHub 下载地址"
+        }
+        require(url.query == null && url.ref == null) {
+            "Release 附件初始地址不应包含额外查询参数或片段"
+        }
+    }
+
     fun downloadAndVerify(
         context: Context,
         update: AppUpdateInfo,
         onProgress: (Int) -> Unit,
     ): File {
         require(update.updateAvailable) { "当前没有可下载的新版本" }
-        val expectedHash = findExpectedHash(readText(update.checksumUrl, "text/plain", 64 * 1024), update.apkFileName)
+        requireOfficialReleaseAsset(update.apkUrl, "v"+update.version, update.apkFileName)
+        requireOfficialReleaseAsset(update.checksumUrl, "v"+update.version, "hongguoTV-next-v"+update.version+"-RELEASE-SHA256SUMS.txt")
+        val expectedHash = findExpectedHash(readText(context, update.checksumUrl, "text/plain", 64 * 1024, "release_checksum_download"), update.apkFileName)
         val directory = File(context.filesDir, "updates").apply {
             if (!exists() && !mkdirs()) error("无法创建更新下载目录")
         }
@@ -168,14 +172,8 @@ internal object AppUpdateManager {
         val temporary = File(directory, update.apkFileName + ".part")
         temporary.delete()
 
-        val connection = (URL(update.apkUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "application/octet-stream")
-        }
+        val response = openGithubResponse(context, update.apkUrl, "application/octet-stream", "release_apk_download")
+        val connection = response.connection
 
         try {
             val status = connection.responseCode
@@ -222,6 +220,9 @@ internal object AppUpdateManager {
             return destination
         } catch (error: Throwable) {
             temporary.delete()
+            if (containsNetworkFailure(error)) {
+                recordNetworkFailure("release_apk_download_stream", response.finalUrl, error)
+            }
             throw error
         } finally {
             connection.disconnect()
@@ -256,20 +257,96 @@ internal object AppUpdateManager {
         return UpdateInstallResult.INSTALLER_OPENED
     }
 
-    private fun readText(url: String, accept: String, maxBytes: Int): String {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            instanceFollowRedirects = true
-            requestMethod = "GET"
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", accept)
+    private data class OpenedGithubConnection(
+        val connection: HttpsURLConnection,
+        val finalUrl: URL,
+        val redirects: Int,
+    )
+
+    private fun openGithubResponse(
+        context: Context,
+        rawUrl: String,
+        accept: String,
+        stage: String,
+    ): OpenedGithubConnection {
+        var currentUrl = UpdateTls.validateGithubHttpsUrl(URL(rawUrl))
+        var redirects = 0
+        while (true) {
+            val connection = (currentUrl.openConnection() as HttpsURLConnection).apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", accept)
+                sslSocketFactory = UpdateTls.sslSocketFactory(context)
+                hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+            }
+            try {
+                val status = connection.responseCode
+                if (status in setOf(301, 302, 303, 307, 308)) {
+                    if (redirects >= 5) throw IOException("GitHub 下载重定向次数超过安全上限")
+                    val location = connection.getHeaderField("Location")
+                        ?: throw IOException("GitHub 返回了缺少 Location 的重定向")
+                    val nextUrl = UpdateTls.resolveGithubRedirect(currentUrl, location)
+                    DebugCenter.record(
+                        DebugCategory.UPDATE_INSTALL,
+                        "更新网络重定向：stage=$stage; from=${currentUrl.host}; to=${nextUrl.host}; Android API=${Build.VERSION.SDK_INT}",
+                    )
+                    connection.disconnect()
+                    currentUrl = nextUrl
+                    redirects++
+                    continue
+                }
+                if (status !in 200..299) {
+                    DebugCenter.record(
+                        DebugCategory.UPDATE_INSTALL,
+                        "更新网络 HTTP 失败：stage=$stage; host=${currentUrl.host}; HTTP=$status; Android API=${Build.VERSION.SDK_INT}",
+                    )
+                    throw IOException("连接 GitHub 失败：HTTP $status")
+                }
+                DebugCenter.record(
+                    DebugCategory.UPDATE_INSTALL,
+                    "更新网络请求成功：stage=$stage; finalHost=${currentUrl.host}; redirects=$redirects; Android API=${Build.VERSION.SDK_INT}",
+                )
+                return OpenedGithubConnection(connection, currentUrl, redirects)
+            } catch (error: Exception) {
+                recordNetworkFailure(stage, currentUrl, error)
+                connection.disconnect()
+                throw error
+            }
         }
+    }
+
+    private fun recordNetworkFailure(stage: String, url: URL, error: Throwable) {
+        val chain = generateSequence(error as Throwable?) { it.cause }.take(10).toList()
+        val types = chain.map { it.javaClass.simpleName.ifBlank { it.javaClass.name } }
+        val tls = chain.any { it is SSLHandshakeException || it is SSLException || it is CertPathValidatorException }
+        val dns = chain.any { it is UnknownHostException }
+        val timeout = chain.any { it is SocketTimeoutException }
+        DebugCenter.recordCritical(
+            DebugCategory.UPDATE_INSTALL,
+            "更新网络请求失败：stage=$stage; host=${url.host}; Android API=${Build.VERSION.SDK_INT}; " +
+                "exceptionChain=${types.joinToString(">")}; tls=$tls; dns=$dns; timeout=$timeout",
+        )
+    }
+
+    private fun containsNetworkFailure(error: Throwable): Boolean =
+        generateSequence(error as Throwable?) { it.cause }.take(10).any {
+            it is IOException || it is SSLException || it is CertPathValidatorException
+        }
+
+    private fun readText(
+        context: Context,
+        url: String,
+        accept: String,
+        maxBytes: Int,
+        stage: String,
+    ): String {
+        val response = openGithubResponse(context, url, accept, stage)
         try {
-            val status = connection.responseCode
-            if (status !in 200..299) throw IOException("连接 GitHub 失败：HTTP $status")
             val output = ByteArrayOutputStream()
-            connection.inputStream.use { input ->
+            response.connection.inputStream.use { input ->
                 val buffer = ByteArray(8 * 1024)
                 while (true) {
                     val count = input.read(buffer)
@@ -279,8 +356,11 @@ internal object AppUpdateManager {
                 }
             }
             return String(output.toByteArray(), Charsets.UTF_8)
+        } catch (error: IOException) {
+            recordNetworkFailure(stage + "_body", response.finalUrl, error)
+            throw error
         } finally {
-            connection.disconnect()
+            response.connection.disconnect()
         }
     }
 

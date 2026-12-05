@@ -105,6 +105,51 @@ jobs:
       - name: Validate Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
 
+      - name: Prepare release signing keystore from GitHub Actions Secrets
+        id: release-signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          supplied=0
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            value="${!name:-}"
+            if [[ -n "$value" ]]; then supplied=$((supplied + 1)); fi
+          done
+
+          if [[ "$supplied" -eq 0 && "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Release signing is skipped for pull requests; main-branch release builds require all four signing secrets."
+            exit 0
+          fi
+          for name in RELEASE_KEYSTORE_BASE64 RELEASE_KEYSTORE_PASSWORD RELEASE_KEY_ALIAS RELEASE_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing required GitHub Actions Secret: $name"
+              exit 1
+            fi
+          done
+
+          mkdir -p app
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > app/release.jks
+          test -s app/release.jks
+          chmod 600 app/release.jks
+          keytool -list -keystore app/release.jks -storepass "$RELEASE_KEYSTORE_PASSWORD" -alias "$RELEASE_KEY_ALIAS" >/dev/null
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "Prepared temporary release keystore at app/release.jks."
+
+      - name: Verify bundled ISRG Root X1 certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected='96:BC:EC:06:26:49:76:F3:74:60:77:9A:CF:28:C5:A7:CF:E8:A3:C0:AA:E1:1A:8F:FC:EE:05:C0:BD:DF:08:C6'
+          actual="$(openssl x509 -in app/src/main/res/raw/isrg_root_x1.pem -noout -fingerprint -sha256 | cut -d= -f2)"
+          test "$actual" = "$expected"
+          openssl verify -CAfile app/src/main/res/raw/isrg_root_x1.pem app/src/main/res/raw/isrg_root_x1.pem
+
       - name: Run unit tests
         run: ./gradlew --no-daemon --stacktrace testDebugUnitTest -PpatchedOpenhongguoAar="$OPENHONGGUO_AAR"
 
@@ -192,91 +237,31 @@ jobs:
             echo "Could not locate the universal debug APK." >&2
             exit 1
           fi
-          output="hongguoTV-next-v0.1.44-universal-test-signed.apk"
+          output="hongguoTV-next-v0.1.45-universal-test-signed.apk"
           cp "$apk" "dist/$output"
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "dist/$output" > "dist/hongguoTV-next-v0.1.44-test-certificate.txt"
-          (cd dist && sha256sum "$output" > hongguoTV-next-v0.1.44-SHA256SUMS.txt)
-          cat "dist/hongguoTV-next-v0.1.44-SHA256SUMS.txt"
-          cat "dist/hongguoTV-next-v0.1.44-test-certificate.txt"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "dist/$output" > "dist/hongguoTV-next-v0.1.45-test-certificate.txt"
+          (cd dist && sha256sum "$output" > hongguoTV-next-v0.1.45-SHA256SUMS.txt)
+          cat "dist/hongguoTV-next-v0.1.45-SHA256SUMS.txt"
+          cat "dist/hongguoTV-next-v0.1.45-test-certificate.txt"
 
       - name: Upload test APK and checksums
         uses: actions/upload-artifact@v4
         with:
-          name: hongguoTV-next-v0.1.44-test-apk
+          name: hongguoTV-next-v0.1.45-test-apk
           path: |
-            dist/hongguoTV-next-v0.1.44-universal-test-signed.apk
-            dist/hongguoTV-next-v0.1.44-SHA256SUMS.txt
-            dist/hongguoTV-next-v0.1.44-test-certificate.txt
+            dist/hongguoTV-next-v0.1.45-universal-test-signed.apk
+            dist/hongguoTV-next-v0.1.45-SHA256SUMS.txt
+            dist/hongguoTV-next-v0.1.45-test-certificate.txt
           if-no-files-found: error
           retention-days: 30
 
-      - name: Prepare optional release signing inputs in repository root
-        id: release-signing
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          root_keystore="$GITHUB_WORKSPACE/hongguoTV-next-release.jks"
-          root_secrets="$GITHUB_WORKSPACE/signing-secrets.txt"
-          if [[ -f "$root_keystore" && -f "$root_secrets" ]]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::Using the root-level signing key and signing-secrets.txt from this personal-use project."
-            exit 0
-          fi
-          if [[ -f "$root_keystore" || -f "$root_secrets" ]]; then
-            echo "::error::Only one root-level signing file exists. Both hongguoTV-next-release.jks and signing-secrets.txt are required."
-            exit 1
-          fi
-
-          count=0
-          for value in "$ANDROID_KEYSTORE_BASE64" "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD"; do
-            if [[ -n "$value" ]]; then count=$((count + 1)); fi
-          done
-
-          if [[ "$count" -eq 0 ]]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Release signing secrets are not configured; only the clearly marked test-signed APK will be produced."
-            exit 0
-          fi
-          if [[ "$count" -ne 4 ]]; then
-            echo "::error::Release signing is partially configured. Set all four required GitHub Actions Secrets or leave all four empty."
-            exit 1
-          fi
-
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$GITHUB_WORKSPACE/hongguoTV-next-release.jks"
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-
-          def escape_property(value: str) -> str:
-              return (value.replace("\\", "\\\\")
-                      .replace("\n", "\\n")
-                      .replace("\r", "\\r")
-                      .replace("\t", "\\t")
-                      .replace(" ", "\\ ")
-                      .replace("=", "\\=")
-                      .replace(":", "\\:")
-                      .replace("#", "\\#")
-                      .replace("!", "\\!"))
-
-          values = {
-              "ANDROID_KEYSTORE_PASSWORD": os.environ["ANDROID_KEYSTORE_PASSWORD"],
-              "ANDROID_KEY_ALIAS": os.environ["ANDROID_KEY_ALIAS"],
-              "ANDROID_KEY_PASSWORD": os.environ["ANDROID_KEY_PASSWORD"],
-          }
-          path = Path(os.environ["GITHUB_WORKSPACE"]) / "signing-secrets.txt"
-          path.write_text("".join(f"{k}={escape_property(v)}\n" for k, v in values.items()), encoding="utf-8")
-          path.chmod(0o600)
-          PY
-          chmod 600 "$GITHUB_WORKSPACE/hongguoTV-next-release.jks"
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-
       - name: Build formally signed release APKs
         if: steps.release-signing.outputs.enabled == 'true'
+        env:
+          RELEASE_KEYSTORE_PATH: app/release.jks
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: ./gradlew --no-daemon --stacktrace assembleRelease -PpatchedOpenhongguoAar="$OPENHONGGUO_AAR"
 
       - name: Verify formal release certificate and SHA-256
@@ -289,28 +274,27 @@ jobs:
             echo "Could not locate the universal release APK." >&2
             exit 1
           fi
-          output="hongguoTV-next-v0.1.44-universal-release-signed.apk"
+          output="hongguoTV-next-v0.1.45-universal-release-signed.apk"
           cp "$apk" "dist/$output"
-          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "dist/$output" > "dist/hongguoTV-next-v0.1.44-release-certificate.txt"
-          (cd dist && sha256sum "$output" > hongguoTV-next-v0.1.44-RELEASE-SHA256SUMS.txt)
-          cat "dist/hongguoTV-next-v0.1.44-RELEASE-SHA256SUMS.txt"
-          cat "dist/hongguoTV-next-v0.1.44-release-certificate.txt"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "dist/$output" > "dist/hongguoTV-next-v0.1.45-release-certificate.txt"
+          (cd dist && sha256sum "$output" > hongguoTV-next-v0.1.45-RELEASE-SHA256SUMS.txt)
+          cat "dist/hongguoTV-next-v0.1.45-RELEASE-SHA256SUMS.txt"
+          cat "dist/hongguoTV-next-v0.1.45-release-certificate.txt"
 
       - name: Upload formally signed release APK
         if: steps.release-signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: hongguoTV-next-v0.1.44-formal-release
+          name: hongguoTV-next-v0.1.45-formal-release
           path: |
-            dist/hongguoTV-next-v0.1.44-universal-release-signed.apk
-            dist/hongguoTV-next-v0.1.44-RELEASE-SHA256SUMS.txt
-            dist/hongguoTV-next-v0.1.44-release-certificate.txt
+            dist/hongguoTV-next-v0.1.45-universal-release-signed.apk
+            dist/hongguoTV-next-v0.1.45-RELEASE-SHA256SUMS.txt
+            dist/hongguoTV-next-v0.1.45-release-certificate.txt
           if-no-files-found: error
           retention-days: 30
 
-      - name: Remove temporary signing materials
+      - name: Remove temporary signing keystore
         if: always()
         shell: bash
         run: |
-          rm -f "$GITHUB_WORKSPACE/hongguoTV-next-release.jks"
-          rm -f "$GITHUB_WORKSPACE/signing-secrets.txt"
+          rm -f "$GITHUB_WORKSPACE/app/release.jks"

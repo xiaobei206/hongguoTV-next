@@ -1,4 +1,4 @@
-## v0.1.43 · openhongguo v1.0.7
+## v0.1.45 · openhongguo v1.0.7
 
 - 固定升级到自有 `openhongguo v1.0.7`（commit `d4080728a1ee077ac776314e3a33b9d9b39b1146`），Android AAR 从该 commit 构建。
 - 接入独立 MiniReel 播放身份与两小时缓存；TV Next 专用补丁继续禁止空 HTTP 200 刷新 MiniReel 身份，保留播放业务码 110001 刷新。
@@ -7,16 +7,19 @@
 
 # 红果 TV Next
 
-> 当前开发版本：**v0.1.43**。设置页新增手动检查 GitHub 正式更新、SHA-256 校验下载与系统安装器确认；无后台自动更新。修复诊断页遥控器焦点导航和高亮；分类卡片、筛选、操作按钮使用统一的 TV 焦点样式，日志区域支持方向键滚动。新增按需 DEBUG 诊断中心：应用/SDK/数据、播放、更新/安装三类独立开关，分类独立限额存储、统一时间线查看、复制和手机推送；全部关闭时不进行额外日志采集或播放采样。主页导航适配紧凑逻辑高度，菜单不再挤压或丢失。
+> 当前开发版本：**v0.1.45**。设置页新增手动检查 GitHub 正式更新、SHA-256 校验下载与系统安装器确认；无后台自动更新。修复诊断页遥控器焦点导航和高亮；分类卡片、筛选、操作按钮使用统一的 TV 焦点样式，日志区域支持方向键滚动。新增按需 DEBUG 诊断中心：应用/SDK/数据、播放、更新/安装三类独立开关，分类独立限额存储、统一时间线查看、复制和手机推送；全部关闭时不进行额外日志采集或播放采样。主页导航适配紧凑逻辑高度，菜单不再挤压或丢失。
 
-独立的新一代 Android TV 客户端。所有新版开发仅写入本仓库；旧版 [hongguoTV](https://github.com/xiaobei206/hongguoTV) 保持只读，手机/平板项目 [kaixinguo-android](https://github.com/xiaobei206/kaixinguo-android) 是核心架构参考。
+独立的新一代 Android TV 客户端。当前 v0.1.45 重点是 GitHub OTA TLS 兼容与 Actions Secrets 正式签名迁移；旧系统更新器优先使用平台 CA，仅在平台校验失败时尝试经过 SHA-256 指纹固定的 ISRG Root X1，保留 HTTPS 主机名验证、重定向白名单及 APK SHA-256 校验。正式签名继续使用原证书，JKS 仅在 Actions runner 临时存在。所有新版开发仅写入本仓库；旧版 [hongguoTV](https://github.com/xiaobei206/hongguoTV) 保持只读，手机/平板项目 [kaixinguo-android](https://github.com/xiaobei206/kaixinguo-android) 是核心架构参考。
 
-## v0.1.43 设置页手动更新
+## v0.1.45 OTA TLS 兼容与安全签名构建
 
-- 设置页增加“检查应用更新”，手动查询 GitHub 最新正式 Release；当前版本已是最新时明确提示。
-- 发现新版本后可下载 Universal 正式签名 APK，并按同一 Release 的 SHA-256 清单校验；校验不匹配会删除临时文件并拒绝安装。
-- 下载完成后使用 FileProvider 交给 Android 系统安装器，用户确认后才会安装；未知来源授权不足时引导打开本应用的系统授权设置。
-- 不执行后台定时检查、自动下载或静默安装；更新检查、下载和安装均由用户从设置页发起。
+- 更新器优先使用 Android 系统 CA；仅当平台无法验证证书链时，才尝试经过 SHA-256 指纹固定的 ISRG Root X1。未关闭证书链或 HTTPS 主机名验证。
+- API、Release 页面、校验文件和 APK 下载采用手工 HTTPS 重定向，限制官方 GitHub 主机、443 端口和 authority；拒绝 HTTP 降级与未知主机。
+- “更新与安装” DEBUG 开启时记录失败阶段、最终主机、Android API、异常类型链及 TLS/DNS/timeout 分类，不记录 URL 查询参数、签名或原始 URL。
+- 正式签名迁移至 GitHub Actions Secrets；runner 临时生成 app/release.jks，Gradle 仅读取环境变量，作业结束删除临时 JKS。
+- 保留原正式签名证书指纹，确保 Android 6 / API 23 老电视已安装版本继续可覆盖升级。
+- 保留 v0.1.44 的最近成功接力手机优先、NSD 回退和首个有效回执即停止行为。
+- APK 继续执行 Release SHA-256 校验；CI 通过仍需东芝电视实机 OTA 验收。
 
 ## v0.1.41 诊断页遥控器交互修复
 
@@ -69,7 +72,7 @@
 
 ## 当前验证状态
 
-当前开发版本为 v0.1.43；正式构建与发布状态以最新 GitHub Actions 和 Release 为准。系统启动页使用从原始 tv_icon_launcher.webp 生成的 tv_splash_icon.png：保留原图完整画布与果子位置，只将边缘连通的近黑色背景变透明，不缩放、不裁边、不重画。原始应用启动器图标和主页 LOGO 不变。Gradle 会在 preBuild 前生成该资源；需要 Python 3 和 Pillow（安装命令：python3 -m pip install Pillow）。启动效果仍需在目标模拟器/电视确认。
+当前开发版本为 v0.1.45；正式构建与发布状态以最新 GitHub Actions 和 Release 为准。系统启动页使用从原始 tv_icon_launcher.webp 生成的 tv_splash_icon.png：保留原图完整画布与果子位置，只将边缘连通的近黑色背景变透明，不缩放、不裁边、不重画。原始应用启动器图标和主页 LOGO 不变。Gradle 会在 preBuild 前生成该资源；需要 Python 3 和 Pillow（安装命令：python3 -m pip install Pillow）。启动效果仍需在目标模拟器/电视确认。
 
 v0.1.3 的播放空响应修复已通过 Android CI 并正式发布；SDK 空响应回退的目标电视实播仍需在设备上验证。不能把 CI 构建成功等同于特定电视的硬件解码或播放成功。
 
@@ -104,7 +107,7 @@ Windows 用户可在已配置相同 Go/NDK 环境的 WSL 中执行 SDK 构建；
 
 CI 将单元测试、Android Lint、Debug 构建分成独立步骤，并使用 Gradle 缓存；Debug APK 使用 Android Debug 测试证书，通过 Workflow Artifact 提供下载。测试签名 APK 不等于正式发布签名，也不保证能够覆盖安装未来正式签名版本。
 
-若在 GitHub Actions Secrets 配齐四项正式签名 Secret，CI 还会从仓库根目录安全还原独立发布 JKS，构建并验证正式签名 Release APK，输出证书指纹与 SHA-256，并在结束后删除临时密钥文件。四项全部未配置时只生成测试签名版本；只配置其中一部分会明确失败。
+正式 Release 从 GitHub Actions Secrets 读取 RELEASE_KEYSTORE_BASE64、RELEASE_KEYSTORE_PASSWORD、RELEASE_KEY_ALIAS、RELEASE_KEY_PASSWORD。CI 在 runner 中临时解码到 app/release.jks；Gradle 读取 RELEASE_KEYSTORE_PATH、RELEASE_KEYSTORE_PASSWORD、RELEASE_KEY_ALIAS、RELEASE_KEY_PASSWORD 环境变量。作业结束后清除临时 JKS。
 
 ## 播放 SDK 来源
 
@@ -116,24 +119,20 @@ CI 将单元测试、Android Lint、Debug 构建分成独立步骤，并使用 G
 
 Gradle 配置了 ABI 拆分与 Universal APK。当前 CI 实际输出为一个 Universal Debug APK，而不是三个独立 ABI 子目录 APK；因此 CI 会直接检查 Universal APK 内容，要求 `x86_64`、`arm64-v8a`、`armeabi-v7a` 均含本地库，并逐一确认 `openhongguo` 的 `libgojni.so` 存在。最终兼容性仍以 APK 内容和模拟器/真机安装结果为准。
 
-## 根目录签名
+## GitHub Actions Secrets 签名
 
-正式发布时把独立密钥放在**仓库根目录**：
+正式签名不再把 JKS 或口令文件保存在仓库。GitHub Actions 必须配置以下四项 Repository Secrets：
 
-- `hongguoTV-next-release.jks`
-- `signing-secrets.txt`
+- `RELEASE_KEYSTORE_BASE64`：原正式签名 JKS 的 Base64。
+- `RELEASE_KEYSTORE_PASSWORD`：JKS 密码。
+- `RELEASE_KEY_ALIAS`：原签名别名。
+- `RELEASE_KEY_PASSWORD`：别名对应的私钥密码。
 
-属性文件内容格式：
+CI 在 runner 中将 JKS 临时解码到 `app/release.jks`，Gradle 仅从 `RELEASE_KEYSTORE_PATH`、`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`、`RELEASE_KEY_PASSWORD` 环境变量配置签名；作业结束后通过 always cleanup 删除临时 JKS。根目录不再需要 `hongguoTV-next-release.jks` 或 `signing-secrets.txt`。
 
-```properties
-ANDROID_KEYSTORE_PASSWORD=
-ANDROID_KEY_ALIAS=
-ANDROID_KEY_PASSWORD=
-```
+正式 Release 继续校验固定证书指纹 `ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34`，以保持既有安装的覆盖升级身份。
 
-本自用项目已按要求将 `hongguoTV-next-release.jks` 与 `signing-secrets.txt` 实际放在仓库根目录，CI 直接读取这两份文件生成正式签名 APK。其他本地密钥文件仍由 `.gitignore` 忽略；构建 Artifact 只包含 APK、SHA-256 与证书信息，不包含密钥文件本身。
-
-根目录签名文件已实际存在，日常 CI 无需额外配置 Actions Secrets。若以后想改用 Secrets 签名，Workflow 仍保留 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 的备用读取逻辑。
+`.gitignore` 忽略所有 `*.jks` 和 `signing-secrets.txt`。从当前分支删除文件不等同于清除 Git 历史中此前公开的副本；历史泄露风险需单独评估。
 
 ## 官方参考
 

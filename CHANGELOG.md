@@ -1,4 +1,15 @@
-## [0.1.44] - 2026-12-05 (候选版本，等待 CI 与正式发布验证)
+## [0.1.45] - 2026-12-05（正式发布候选）
+
+### GitHub Actions 正式签名迁移与旧 Android TV OTA TLS 兼容
+- 正式签名改为从 RELEASE_KEYSTORE_BASE64、RELEASE_KEYSTORE_PASSWORD、RELEASE_KEY_ALIAS、RELEASE_KEY_PASSWORD 四项 GitHub Actions Secrets 注入。
+- 仅在 runner 临时生成 app/release.jks；Gradle 通过 RELEASE_KEYSTORE_PATH 等环境变量签名；作业结束清理临时密钥库。
+- 删除仓库根目录 JKS 与签名口令文件，更新 .gitignore；保留原正式签名证书 SHA-256 指纹，确保旧安装继续可覆盖升级。
+- OTA 更新优先使用平台 CA，平台验证失败时才尝试经过 SHA-256 指纹锁定的 ISRG Root X1；不关闭证书链验证和 hostname verification。
+- 对 API、Release 页面、SHA 清单和 APK 的 HTTPS 重定向进行显式白名单验证；记录失败阶段、最终主机、Android API、TLS/DNS/timeout 异常类型，不记录 URL query 或原始敏感 URL。
+- 保留 APK SHA-256 校验、v0.1.44 手机接力地址记忆及诊断发送优先策略。
+- Android CI、正式签名证书/SHA-256 检查与目标电视实机验收分别记录，不混为一项。
+
+## [0.1.44] - 2026-12-05
 
 ### 手机接力优先与诊断链路增强
 - TV 在成功接收手机接力后，记住对端局域网 IP 与时间；发送 DEBUG 时仍扫描 NSD 服务，但优先尝试上次成功接力的手机，地址过期或不可用时回退到其他发现结果。

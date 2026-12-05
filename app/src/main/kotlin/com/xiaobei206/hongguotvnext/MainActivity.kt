@@ -1609,7 +1609,7 @@ private fun SettingsScreen(
         scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    AppUpdateManager.checkLatest(BuildConfig.VERSION_NAME)
+                    AppUpdateManager.checkLatest(context, BuildConfig.VERSION_NAME)
                 }
             }
             result.onSuccess { info ->

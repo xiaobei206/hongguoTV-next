@@ -1,29 +1,44 @@
-# 签名配置说明
+# 正式签名配置说明
 
-## 本地配置（所有文件均在仓库根目录）
+## GitHub Actions Secrets（唯一正式签名来源）
 
-- 密钥文件：`hongguoTV-next-release.jks`
-- 属性文件：`signing-secrets.txt`
-- 属性键名：`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`
+正式签名继续使用项目原有证书，以维持已安装红果 TV Next 的 Android TV 覆盖升级兼容性。仓库不再保存 JKS 或明文口令文件。
 
-这两份文件按本项目的自用要求实际保存在仓库根目录，并由 CI 直接读取；它们不会包含在 APK Artifact 内。当前构建的证书 SHA-256 指纹为 `ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34`。
+在 GitHub 仓库 Settings → Secrets and variables → Actions 中配置以下四项 Repository Secrets：
 
-配置缺失或只配置了一部分时，`assembleDebug`、单元测试与 Lint 仍可继续；Gradle 会给出明确警告。显式请求 `assembleRelease` / `bundleRelease` 时，如果根目录 JKS、属性文件或必要参数缺失，Gradle 会报出具体缺项并停止，不会生成一个容易被误认为正式版本的未签名/Debug 签名包。
+- `RELEASE_KEYSTORE_BASE64`：原正式签名 JKS 文件的 Base64 编码。
+- `RELEASE_KEYSTORE_PASSWORD`：JKS keystore 密码。
+- `RELEASE_KEY_ALIAS`：现有签名 key alias。
+- `RELEASE_KEY_PASSWORD`：该 alias 的私钥密码。
 
-## GitHub Actions
+不要把 Secret 值提交到仓库、日志、Artifact 或问题跟踪记录中。
 
-当前正式签名直接读取仓库根目录文件，不需要配置 GitHub Actions Secrets。只有未来主动改回 Secrets 流程时才需要以下参数：
+## CI 注入与 Gradle 读取
 
-- `ANDROID_KEYSTORE_BASE64`：发布 JKS 文件的 Base64 文本。
-- `ANDROID_KEYSTORE_PASSWORD`：JKS 密码。
-- `ANDROID_KEY_ALIAS`：密钥别名。
-- `ANDROID_KEY_PASSWORD`：密钥密码。
+Android CI 在 Gradle 编译步骤之前检查四项 Secret 均存在，然后仅在 GitHub Actions runner 中解码：
 
-Workflow 优先使用根目录文件；只有根目录文件缺失时才尝试从 Secrets 还原到根目录。新版使用独立 applicationId 与独立签名，不继承或复制旧项目密钥。
+- 临时文件：`app/release.jks`
+- 文件权限：仅 runner 用户可读写（`0600`）
 
+执行 Release 打包的 Gradle 进程通过环境变量接收：
 
-## 当前构建核验
+- `RELEASE_KEYSTORE_PATH=app/release.jks`
+- `RELEASE_KEYSTORE_PASSWORD`
+- `RELEASE_KEY_ALIAS`
+- `RELEASE_KEY_PASSWORD`
 
-- Actions #20 正式签名构建成功：[Actions #20](https://github.com/xiaobei206/hongguoTV-next/actions/runs/45346930533)。
-- 正式签名 APK SHA-256：`11145b0b612765dfaef40b57e191d54a63423071058c8a393c6b43e22b3c9dbb`。
-- 正式证书 SHA-256：`ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34`。
+`app/build.gradle.kts` 不读取根目录密钥文件或 properties 文件。CI 作业结束时通过 always cleanup 删除 `app/release.jks`。Pull Request 若没有 Secrets，仍可执行单测、Lint 与 Debug 构建，但不生成正式签名 APK；main 分支正式 Release 构建缺少任一 Secret 时必须失败。
+
+## 固定证书校验
+
+正式发布工作流会核对 APK 签名证书 SHA-256 指纹：
+
+`ebf27c606826ad1ae5ac72a2ae31751b2769c2c0029b3ac4d1e748d3daa57a34`
+
+该指纹用于确认仍是原签名身份。证书不匹配时拒绝发布，不能为了让构建通过而临时换成 Debug 签名或新密钥。
+
+## 仓库文件策略与历史风险
+
+- `*.jks`、`*.keystore`、`*.p12`、`*.pfx`、`signing-secrets.txt` 全部由 `.gitignore` 忽略。
+- 根目录 `hongguoTV-next-release.jks` 与 `signing-secrets.txt` 已从当前分支删除。
+- 从当前分支删除不等于从公开 Git commit 历史移除此前提交的 JKS 和口令。当前构建转为 Secrets 只避免今后继续提交密钥，不会让曾公开的副本自动失效。由于本项目需要沿用原证书支持老电视覆盖升级，密钥轮换不能未经迁移设计直接执行；应单独决定私有化仓库或重写历史等处置方式。

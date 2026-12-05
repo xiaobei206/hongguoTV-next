@@ -1,5 +1,3 @@
-import java.util.Properties
-
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -25,27 +23,20 @@ if (appPackagingRequested && patchedOpenhongguoAarFile == null) {
 if (appPackagingRequested && patchedOpenhongguoAarFile?.isFile != true) {
     throw GradleException("找不到自维护 openhongguo AAR：${patchedOpenhongguoAarFile?.absolutePath}")
 }
-val releaseKeyFile = rootProject.file("hongguoTV-next-release.jks")
-val signingSecretsFile = rootProject.file("signing-secrets.txt")
-val signingSecrets = Properties().apply {
-    if (signingSecretsFile.isFile) {
-        try {
-            signingSecretsFile.inputStream().use(::load)
-        } catch (e: Exception) {
-            throw GradleException("无法读取项目根目录 signing-secrets.txt；请检查文件编码和 properties 格式。", e)
-        }
-    }
-}
-val signingKeys = listOf(
-    "ANDROID_KEYSTORE_PASSWORD",
-    "ANDROID_KEY_ALIAS",
-    "ANDROID_KEY_PASSWORD",
+val releaseKeyPath = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseKeyFile = releaseKeyPath?.let { rootProject.file(it) }
+val releaseKeystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+val signingValues = mapOf(
+    "RELEASE_KEYSTORE_PATH" to releaseKeyPath,
+    "RELEASE_KEYSTORE_PASSWORD" to releaseKeystorePassword,
+    "RELEASE_KEY_ALIAS" to releaseKeyAlias,
+    "RELEASE_KEY_PASSWORD" to releaseKeyPassword,
 )
-val hasAnySigningInput = releaseKeyFile.exists() || signingSecretsFile.exists()
-val missingSigningParameters = signingKeys.filter { signingSecrets.getProperty(it).isNullOrBlank() }
-val releaseSigningConfigured = releaseKeyFile.isFile &&
-    signingSecretsFile.isFile &&
-    missingSigningParameters.isEmpty()
+val hasAnySigningInput = signingValues.values.any { !it.isNullOrBlank() }
+val missingSigningParameters = signingValues.filterValues { it.isNullOrBlank() }.keys.toList()
+val releaseSigningConfigured = releaseKeyFile?.isFile == true && missingSigningParameters.isEmpty()
 val releasePackageRequested = gradle.startParameter.taskNames.any { taskName ->
     val task = taskName.substringAfterLast(':')
     task.startsWith("assembleRelease", ignoreCase = true) ||
@@ -55,10 +46,10 @@ val releasePackageRequested = gradle.startParameter.taskNames.any { taskName ->
 
 if (!releaseSigningConfigured && releasePackageRequested) {
     val problems = buildList {
-        if (!releaseKeyFile.isFile) add("缺少项目根目录 hongguoTV-next-release.jks")
-        if (!signingSecretsFile.isFile) add("缺少项目根目录 signing-secrets.txt")
+        if (releaseKeyPath.isNullOrBlank()) add("缺少环境变量 RELEASE_KEYSTORE_PATH")
+        if (releaseKeyFile?.isFile != true) add("找不到 RELEASE_KEYSTORE_PATH 指向的临时 JKS 文件")
         if (missingSigningParameters.isNotEmpty()) {
-            add("signing-secrets.txt 缺少参数：${missingSigningParameters.joinToString()}")
+            add("缺少签名环境变量：${missingSigningParameters.joinToString()}")
         }
     }
     throw GradleException(
@@ -69,8 +60,8 @@ if (!releaseSigningConfigured && releasePackageRequested) {
 
 if (hasAnySigningInput && !releaseSigningConfigured) {
     logger.warn(
-        "检测到不完整的发布签名输入；Debug 构建/测试继续使用 Android Debug 测试证书。" +
-            "请补齐项目根目录 JKS 与 signing-secrets.txt；Debug 证书不会被当作正式签名。"
+        "检测到不完整的发布签名环境变量；Debug 构建/测试继续使用 Android Debug 测试证书。" +
+            "请检查 RELEASE_KEYSTORE_PATH、RELEASE_KEYSTORE_PASSWORD、RELEASE_KEY_ALIAS、RELEASE_KEY_PASSWORD；Debug 证书不会被当作正式签名。"
     )
 } else if (!releaseSigningConfigured) {
     logger.lifecycle("正式发布签名尚未配置；Debug APK 使用 Android Debug 测试证书。")
@@ -85,18 +76,18 @@ android {
         // API 23 keeps one installable build for Android 6.0-era TVs.
         minSdk = 23
         targetSdk = 36
-        versionCode = 45
-        versionName = "0.1.44"
+        versionCode = 46
+        versionName = "0.1.45"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         if (releaseSigningConfigured) {
             create("release") {
-                storeFile = releaseKeyFile
-                storePassword = signingSecrets.getProperty("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = signingSecrets.getProperty("ANDROID_KEY_ALIAS")
-                keyPassword = signingSecrets.getProperty("ANDROID_KEY_PASSWORD")
+                storeFile = releaseKeyFile!!
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
