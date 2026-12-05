@@ -56,7 +56,7 @@ object PhoneDiagnosticClient {
     private const val START_CALLBACK_TIMEOUT_MS = 2_000L
     private const val RESOLVE_GRACE_MS = 1_800L
 
-    suspend fun sendToAll(
+    suspend fun sendToPreferredThenFallback(
         context: Context,
         report: String,
         logger: ((String) -> Unit)? = null,
@@ -339,7 +339,10 @@ object PhoneDiagnosticClient {
 }
 
 internal fun normalizeDiagnosticHost(host: String): String =
-    host.trim().removePrefix("[").removeSuffix("]").substringBefore('%').lowercase(Locale.ROOT)
+    host.trim().removePrefix("[").removeSuffix("]")
+        .substringBefore('%')
+        .lowercase(Locale.ROOT)
+        .removePrefix("::ffff:")
 
 internal fun sameDiagnosticHost(first: String, second: String): Boolean =
     normalizeDiagnosticHost(first) == normalizeDiagnosticHost(second)
