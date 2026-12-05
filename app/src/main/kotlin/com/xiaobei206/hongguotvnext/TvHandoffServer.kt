@@ -37,7 +37,21 @@ class TvHandoffServer(context: Context) {
         const val PROTOCOL_VERSION = TvHandoffProtocol.PROTOCOL_VERSION
         private const val TAG = "HongguoTVHandoff"
         private const val PREFS = "tv_handoff_identity"
+        private const val LAST_HANDOFF_PHONE_HOST = "last_successful_phone_host"
+        private const val LAST_HANDOFF_PHONE_AT = "last_successful_phone_at"
         private const val MAX_REQUEST_BYTES = TvHandoffProtocol.MAX_REQUEST_BYTES
+
+        /** Last phone whose handoff was accepted by this TV, if any. */
+        fun lastHandoffPhoneHost(context: Context): String? =
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(LAST_HANDOFF_PHONE_HOST, null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+
+        fun lastHandoffPhoneAt(context: Context): Long? =
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getLong(LAST_HANDOFF_PHONE_AT, 0L)
+                .takeIf { it > 0L }
     }
 
     private val appContext = context.applicationContext
@@ -244,6 +258,18 @@ class TvHandoffServer(context: Context) {
                     TvHandoffReply(request.transferId, false, "电视启动播放超时，请检查网络或重试", deviceId)
                 }
                 writeReply(client, response)
+                if (response.accepted) {
+                    val phoneHost = client.inetAddress?.hostAddress?.substringBefore('%')?.trim()
+                    if (!phoneHost.isNullOrBlank()) {
+                        prefs.edit()
+                            .putString(LAST_HANDOFF_PHONE_HOST, phoneHost)
+                            .putLong(LAST_HANDOFF_PHONE_AT, System.currentTimeMillis())
+                            .apply()
+                        Log.i(TAG, "remembered last successful handoff phone address=$phoneHost")
+                    } else {
+                        Log.w(TAG, "successful handoff had no usable remote phone address")
+                    }
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Handoff request failed", e)
                 runCatching { writeReply(client, TvHandoffReply("", false, e.message ?: "电视接收请求失败", deviceId)) }
