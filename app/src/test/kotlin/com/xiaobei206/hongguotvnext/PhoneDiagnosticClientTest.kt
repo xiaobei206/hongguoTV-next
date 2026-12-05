@@ -33,6 +33,11 @@ class PhoneDiagnosticClientTest {
     }
 
     @Test
+    fun comparesIpv4MappedIpv6ToPlainIpv4() {
+        assertTrue(sameDiagnosticHost("::ffff:192.168.1.21", "192.168.1.21"))
+    }
+
+    @Test
     fun withoutRememberedAddressAllPhonesRemainAvailable() {
         val phones = listOf(
             DiagnosticPhone("b", "192.168.1.2", 32002),
