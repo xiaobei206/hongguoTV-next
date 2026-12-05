@@ -6,6 +6,7 @@
 - 诊断发送在首个有效回执后结束；报告新增当前网络类型、validated、接口、DNS 和最近接力端点。日志不包含 URL query、原始身份 ID、Cookie、Token 或原始底层错误文本。
 - 修正交接文档与实码不一致：TV 共享片库客户端设置 deviceResets=0，避免自动播放重试意外重置共享匿名档案；MiniReel 独立播放身份仍按专用策略刷新。
 - 保持开心果端“接收诊断”默认关闭且只在用户启用、App 前台时运行，尊重用户的省电要求。
+- 新增更新检查备用路径：API 域名解析或其他 IO 失败时，通过 GitHub 官方 releases/latest 页面最终重定向取得正式 tag，严格验证 HTTPS、github.com 和项目路径；APK 与校验清单仍来自正式 Release 下载域，SHA-256 校验不变。增加 AppUpdateManagerTest 覆盖合法和恶意/异常 URL。
 - 本候选新增接力优先级/回退/IPv6 标准化测试及 Go SDK 传输诊断脱敏测试；同步修正共享片库 deviceResets=0 的配置。此提交是包含全部代码与文档调整后的最终 v0.1.44 发布候选标记。只有对应 Android CI 全绿、正式签名与 SHA-256 校验通过且发布工作流成功后，才可视为 Release 完成；真实设备诊断发送仍须实测。
 
 ## 2026-12-04：v0.1.43 openhongguo v1.0.7 全链路 CI 验证通过
