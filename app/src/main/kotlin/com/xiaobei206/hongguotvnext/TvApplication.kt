@@ -68,7 +68,7 @@ class TvApplication : Application() {
                 this,
                 ClientOptions(
                     retryAttempts = 3,
-                    deviceResets = 3,
+                    deviceResets = 0,
                     logger = { line ->
                         val playbackEvent = line.startsWith("playback ", ignoreCase = true) ||
                             line.contains("/player/", ignoreCase = true) ||
