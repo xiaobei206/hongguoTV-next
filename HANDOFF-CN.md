@@ -6,6 +6,7 @@
 - TV 成功接受手机接力后，保存远端手机 IP/时间；DEBUG 发送继续扫描全体开心果接收端，历史 IP 匹配者优先，其余发现结果作为回退。
 - 手动扫描使用有界 6.5 秒 NSD 浏览与地址解析等待，临时持有并释放多播锁；发送首个有效回执后停止，避免一份诊断报告被广播式发送给多个接收端。
 - 诊断增加 NSD/TCP 各阶段、扫描结果、当前网络/DNS 及最近接力目标；SDK 传输错误记录 host/path（不含 query）、尝试和耗时、错误类型链、DNS/timeout/op，禁止记录原始 URL 查询参数与凭据。
+- TvApplication.kt 已将共享 SDK 客户端 deviceResets 设为 0，与 TV Next 的身份隔离规则一致；独立 MiniReel 播放身份仍由 SDK 专用路由逻辑处理，手动身份更换功能不变。
 - 开心果接收诊断维持默认关闭，必须用户开启且手机 App 前台才提供服务。没有更改默认值，不做后台扫描。
 - 新增 PhoneDiagnosticClientTest 与 SDK transport diagnostics 测试；本候选还必须通过当前 main 对应 Android CI、正式签名证书/SHA-256 发布门禁，并在 TV+手机实测。当前尚未宣称 CI、Release 或实机验收成功。
 
