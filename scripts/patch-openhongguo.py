@@ -176,6 +176,62 @@ replace_once(
 
 replace_once(
     "sdk/client.go",
+    "\"net/url\"",
+    "\"net\"\n\t\"net/url\"",
+)
+
+replace_once(
+    "sdk/client.go",
+    "func isPlaybackRequest(rawURL string) bool {",
+    """// transportDiagnosticEndpoint intentionally excludes every query parameter.
+func transportDiagnosticEndpoint(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return "invalid-endpoint"
+	}
+	return u.Host + u.EscapedPath()
+}
+
+// transportCauseSummary logs error types and safe network classifications, not raw
+// error text, because net/http errors may repeat signed URLs or other request data.
+func transportCauseSummary(err error) string {
+	var chain []string
+	for current := err; current != nil && len(chain) < 6; current = errors.Unwrap(current) {
+		chain = append(chain, fmt.Sprintf("%T", current))
+	}
+	var dnsErr *net.DNSError
+	var opErr *net.OpError
+	var networkErr net.Error
+	dns := errors.As(err, &dnsErr)
+	networkOp := "none"
+	if errors.As(err, &opErr) {
+		networkOp = opErr.Op
+	}
+	timeout := errors.As(err, &networkErr) && networkErr.Timeout()
+	return fmt.Sprintf("cause_types=%s dns_error=%t timeout=%t network_op=%s",
+		strings.Join(chain, "<-"), dns, timeout, networkOp)
+}
+
+func isPlaybackRequest(rawURL string) bool {""",
+)
+
+replace_once(
+    "sdk/client.go",
+    """resp, err := c.transport.Do(ctx, req)
+	if err != nil {
+		if c.logger != nil && playback {""",
+    """resp, err := c.transport.Do(ctx, req)
+	if err != nil {
+		if c.logger != nil {
+			c.logger.Printf("request transport_error method=%s endpoint=%s duration_ms=%d attempt=%d/%d %s",
+				method, transportDiagnosticEndpoint(req.URL), time.Since(started).Milliseconds(),
+				attempt+1, c.retryAttempts, transportCauseSummary(err))
+		}
+		if c.logger != nil && playback {""",
+)
+
+replace_once(
+    "sdk/client.go",
     """func statusOf(resp *Response) int {
 	if resp == nil {
 		return 0
@@ -882,6 +938,67 @@ replace_once(
 
 
 
+with (ROOT / "sdk/transport_diagnostic_test.go").open("w", encoding="utf-8") as f:
+    f.write("""package sdk
+
+import (
+	"net"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+type diagnosticTimeoutError struct{}
+
+func (diagnosticTimeoutError) Error() string   { return "private timeout details" }
+func (diagnosticTimeoutError) Timeout() bool   { return true }
+func (diagnosticTimeoutError) Temporary() bool { return true }
+
+func TestTransportDiagnosticEndpointStripsQuery(t *testing.T) {
+	got := transportDiagnosticEndpoint("https://example.test/reading/register?device_id=secret&sig=private")
+	if got != "example.test/reading/register" {
+		t.Fatalf("endpoint = %q", got)
+	}
+	if strings.Contains(got, "secret") || strings.Contains(got, "private") || strings.Contains(got, "?") {
+		t.Fatalf("endpoint leaked query data: %q", got)
+	}
+}
+
+func TestTransportCauseSummaryClassifiesDNSWithoutRawError(t *testing.T) {
+	err := &url.Error{
+		Op: "Get",
+		URL: "https://private.example/reading/register?device_id=secret",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "private.example"}},
+	}
+	got := transportCauseSummary(err)
+	for _, want := range []string{"dns_error=true", "timeout=false", "network_op=dial", "*net.DNSError"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("summary %q missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "private.example") || strings.Contains(got, "secret") || strings.Contains(got, "no such host") {
+		t.Fatalf("summary leaked raw network error: %q", got)
+	}
+}
+
+func TestTransportCauseSummaryClassifiesTimeoutWithoutRawError(t *testing.T) {
+	err := &url.Error{
+		Op: "Get",
+		URL: "https://example.test/reading/register?sig=secret",
+		Err: &net.OpError{Op: "dial", Net: "tcp", Err: diagnosticTimeoutError{}},
+	}
+	got := transportCauseSummary(err)
+	for _, want := range []string{"dns_error=false", "timeout=true", "network_op=dial"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("summary %q missing %q", got, want)
+		}
+	}
+	if strings.Contains(got, "secret") || strings.Contains(got, "private timeout details") {
+		t.Fatalf("summary leaked raw network error: %q", got)
+	}
+}
+""")
+
 with (ROOT / "sdk/profile_diagnostic_test.go").open("w", encoding="utf-8") as f:
     f.write("""package sdk
 
@@ -1070,6 +1187,7 @@ for path in (
     "sdk/reset.go",
     "sdk/media.go",
     "sdk/profile_diagnostic_test.go",
+    "sdk/transport_diagnostic_test.go",
     "sdk/errors_test.go",
     "sdk/catalog_test.go",
     "bindings/internal/dispatch/dispatch.go",
@@ -1077,7 +1195,7 @@ for path in (
 ):
     subprocess.run(["gofmt", "-w", str(ROOT / path)], check=True)
 
-print("Patched openhongguo source with structured HTTP/business and anonymous-profile diagnostics.")
+print("Patched openhongguo source with structured API, anonymous-profile, and safe transport diagnostics.")
 
 
 # TV-specific: an empty HTTP 2xx playback response is ambiguous and must not
