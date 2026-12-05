@@ -105,7 +105,7 @@ object PhoneDiagnosticClient {
                 break
             } catch (e: Exception) {
                 val types = errorTypeChain(e)
-                failures += "${phone.serviceName}@	${phone.host}:$types".replace("@\t@", "@")
+                failures += "${phone.serviceName}@${phone.host}:$types"
                 record(
                     logger,
                     "send failed service=${phone.serviceName} host=${phone.host} error_types=$types",
