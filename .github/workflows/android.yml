@@ -107,6 +107,7 @@ jobs:
 
       - name: Prepare release signing keystore from GitHub Actions Secrets
         id: release-signing
+        continue-on-error: true
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
@@ -282,6 +283,14 @@ jobs:
             dist/hongguoTV-next-v0.1.45-test-certificate.txt
           if-no-files-found: error
           retention-days: 30
+
+      - name: Require formal signing before release on main
+        if: github.event_name != 'pull_request' && steps.release-signing.outcome != 'success'
+        shell: bash
+        run: |
+          echo "::error::The release signing preflight did not pass. Review the specific diagnostic above before publishing."
+          exit 1
+
 
       - name: Build formally signed release APKs
         if: steps.release-signing.outputs.enabled == 'true'
