@@ -1,3 +1,12 @@
+## 2026-12-05：v0.1.44 候选——接力手机优先与网络诊断增强
+
+- 根据真实诊断记录，匿名注册失败发生在 SDK transport failure，且片库 Feed 请求也同时传输失败；当前证据不足以认定服务端拒绝身份。SDK 原来的错误信息丢弃 DNS/TCP/TLS 等底层分类，故本候选为所有 API 的传输失败补充脱敏错误类型、DNS/timeout/op、尝试次数及耗时。
+- TV 接受手机接力后持久化来源手机 IP/时间；发送诊断仍扫描 _kaixinguo-diagnostic._tcp.，以历史接力 IP 为首选，找不到或连接失败时再尝试其他已解析接收端。
+- 手动 NSD 扫描延长至 6.5 秒，并等待异步解析；仅扫描期间获取 Wi-Fi MulticastLock，结束后释放，不开启后台扫描或常驻接收服务。
+- 诊断发送在首个有效回执后结束；报告新增当前网络类型、validated、接口、DNS 和最近接力端点。日志不包含 URL query、原始身份 ID、Cookie、Token 或原始底层错误文本。
+- 保持开心果端“接收诊断”默认关闭且只在用户启用、App 前台时运行，尊重用户的省电要求。
+- 本候选新增接力优先级/回退/IPv6 标准化测试及 Go SDK 传输诊断脱敏测试；Android CI、正式签名 Release 资产以及真实设备诊断发送均待验证，不能用代码提交代替验收。
+
 ## 2026-12-04：v0.1.43 openhongguo v1.0.7 全链路 CI 验证通过
 
 - 最终验证提交：`418e3781095bd62fefeb3bdc836ee39a001ebeb5`；Android CI Run [#47369638253](https://github.com/xiaobei206/hongguoTV-next/actions/runs/47369638253) 成功。
