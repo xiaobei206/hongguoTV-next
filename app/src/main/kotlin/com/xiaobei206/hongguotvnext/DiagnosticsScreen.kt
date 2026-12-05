@@ -158,7 +158,7 @@ fun DiagnosticsScreen(
             transferState = "正在整理报告并搜索开心果手机…"
             val result = runCatching {
                 val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
-                PhoneDiagnosticClient.sendToAll(context, report) { line ->
+                PhoneDiagnosticClient.sendToPreferredThenFallback(context, report) { line ->
                     if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
                         DebugCenter.record(DebugCategory.APP_DATA, "诊断发送: $line")
                     }
