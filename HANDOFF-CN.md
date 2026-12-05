@@ -8,6 +8,7 @@
 - 诊断增加 NSD/TCP 各阶段、扫描结果、当前网络/DNS 及最近接力目标；SDK 传输错误记录 host/path（不含 query）、尝试和耗时、错误类型链、DNS/timeout/op，禁止记录原始 URL 查询参数与凭据。
 - TvApplication.kt 已将共享 SDK 客户端 deviceResets 设为 0，与 TV Next 的身份隔离规则一致；独立 MiniReel 播放身份仍由 SDK 专用路由逻辑处理，手动身份更换功能不变。
 - 开心果接收诊断维持默认关闭，必须用户开启且手机 App 前台才提供服务。没有更改默认值，不做后台扫描。
+- 更新检查增加官方页面备用路径：API 请求发生 IOException（包括域名解析失败）时，跟随 github.com 官方 releases/latest 重定向；严格校验 HTTPS、github.com、项目仓库路径和正式版本 tag。下载仍使用已验证的官方 Release asset URL 与 SHA-256，不使用未知站点。AppUpdateManagerTest 覆盖有效/非法重定向路径。
 - 新增 PhoneDiagnosticClientTest 与 SDK transport diagnostics 测试；本候选还必须通过当前 main 对应 Android CI、正式签名证书/SHA-256 发布门禁，并在 TV+手机实测。当前尚未宣称 CI、Release 或实机验收成功。
 
 ### 2026-12-04 · v0.1.43 / openhongguo v1.0.7（正式 Release 已发布）
