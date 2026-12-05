@@ -35,11 +35,20 @@ internal enum class UpdateInstallResult {
 internal object AppUpdateManager {
     private const val RELEASE_API =
         "https://api.github.com/repos/xiaobei206/hongguoTV-next/releases/latest"
+    private const val LATEST_RELEASE_PAGE =
+        "https://github.com/xiaobei206/hongguoTV-next/releases/latest"
+    private const val RELEASE_DOWNLOAD_BASE =
+        "https://github.com/xiaobei206/hongguoTV-next/releases/download"
     private const val MAX_APK_BYTES = 160L * 1024L * 1024L
     private const val USER_AGENT = "hongguoTV-next-update-checker"
 
     fun checkLatest(currentVersion: String): AppUpdateInfo {
-        val json = JSONObject(readText(RELEASE_API, "application/vnd.github+json", 64 * 1024))
+        val apiText = try {
+            readText(RELEASE_API, "application/vnd.github+json", 64 * 1024)
+        } catch (apiError: IOException) {
+            return checkLatestFromReleasePage(currentVersion, apiError)
+        }
+        val json = JSONObject(apiText)
         require(!json.optBoolean("draft", false)) { "GitHub 返回了草稿版本，暂时无法检查更新" }
         require(!json.optBoolean("prerelease", false)) { "GitHub 最新版本是预发布版本，暂不提供安装" }
 
@@ -83,6 +92,66 @@ internal object AppUpdateManager {
             checksumUrl = checksumUrl.orEmpty(),
             updateAvailable = updateAvailable,
         )
+    }
+
+    private fun checkLatestFromReleasePage(currentVersion: String, apiError: IOException): AppUpdateInfo {
+        val connection = (URL(LATEST_RELEASE_PAGE).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 20_000
+            instanceFollowRedirects = true
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", "text/html")
+        }
+        try {
+            val status = connection.responseCode
+            if (status !in 200..299) throw IOException("HTTP $status")
+            val finalUrl = connection.url
+            val tag = parseLatestReleaseTag(finalUrl)
+            val version = tag.removePrefix("v")
+            val updateAvailable = compareVersions(version, currentVersion) > 0
+            val apkName = "hongguoTV-next-$tag-universal-release-signed.apk"
+            val checksumName = "hongguoTV-next-$tag-RELEASE-SHA256SUMS.txt"
+            val apkUrl = "$RELEASE_DOWNLOAD_BASE/$tag/$apkName"
+            val checksumUrl = "$RELEASE_DOWNLOAD_BASE/$tag/$checksumName"
+            return AppUpdateInfo(
+                version = version,
+                releasePageUrl = finalUrl.toString(),
+                releaseNotes = "已使用 GitHub 官方 Release 页面备用方式完成版本检查；API 回退原因：${apiError.javaClass.simpleName}。",
+                apkFileName = if (updateAvailable) apkName else "",
+                apkUrl = if (updateAvailable) apkUrl else "",
+                checksumUrl = if (updateAvailable) checksumUrl else "",
+                updateAvailable = updateAvailable,
+            )
+        } catch (fallbackError: Exception) {
+            val apiDetail = apiError.message.orEmpty().replace(Regex("[\\r\\n]+"), " ").take(180)
+            val fallbackDetail = fallbackError.message.orEmpty().replace(Regex("[\\r\\n]+"), " ").take(180)
+            throw IOException(
+                "GitHub API 查询失败（${apiError.javaClass.simpleName}: $apiDetail）；" +
+                    "官方 Release 页面备用查询也失败（${fallbackError.javaClass.simpleName}: $fallbackDetail）",
+                fallbackError,
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    internal fun parseLatestReleaseTag(finalUrl: URL): String {
+        require(finalUrl.protocol.equals("https", ignoreCase = true)) { "Release 页面不是 HTTPS" }
+        require(finalUrl.host.equals("github.com", ignoreCase = true)) { "Release 页面不是 github.com" }
+        val parts = finalUrl.path.trimEnd('/').split("/")
+        require(
+            parts.size == 6 &&
+                parts[1] == "xiaobei206" &&
+                parts[2] == "hongguoTV-next" &&
+                parts[3] == "releases" &&
+                parts[4] == "tag",
+        ) { "GitHub 未将 latest 页面重定向到此仓库的正式版本页" }
+        val tag = parts[5]
+        require(tag.startsWith("v") && tag.removePrefix("v").matches(Regex("\\d+(?:\\.\\d+){1,3}"))) {
+            "无法识别 GitHub Release 版本标签"
+        }
+        return tag
     }
 
     fun downloadAndVerify(
