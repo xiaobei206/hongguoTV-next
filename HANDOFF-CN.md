@@ -1,4 +1,4 @@
-### 2026-12-08 · v0.1.46 / openhongguo v1.0.8 发布候选
+### 2026-12-08 · v0.1.46 / openhongguo v1.0.8 正式发布 marker 已提交
 
 - 版本：`0.1.46` / `versionCode 47`；SDK 精确固定到 `openhongguo v1.0.8` peeled commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`；Gradle IDE fallback 也更新到 1.0.8，但安装包构建仍强制使用自维护 AAR。
 - 保留签名系统：四项 GitHub Actions Secrets 临时解码签名；要求正式 APK 与项目固定证书 SHA-256 一致。Secrets 不完整/无法解锁必须阻止 Release，不可 Debug 签名伪装正式包。
