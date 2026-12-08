@@ -1,3 +1,12 @@
+## [0.1.46] - 2026-12-08 · openhongguo v1.0.8 HEVC DPB 修复
+
+- Android Go/WASM SDK AAR 精确固定升级到自有 `openhongguo v1.0.8` peeled commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`；CI 先核对固定源码 commit，再应用开心果诊断补丁，运行 SDK/mobile-core Go 测试并构建新的 Android AAR。
+- SDK v1.0.8 同步 HEVC VPS/decoded-picture-buffer（DPB）感知 level 归一化：同时考虑分辨率、帧率和 VPS 声明的 DPB 容量，避免 1080p 高参考帧视频被设置为低于 DPB 要求的 HEVC level。
+- 保留 TV Next 专用策略：空 HTTP 200 不触发 MiniReel/共享匿名身份刷新；明确播放业务码 110001 才可刷新独立 MiniReel 身份。共享目录身份维持 `deviceResets=0`。
+- 保留 Android 6 / API 23、Universal 三 ABI APK、Media3/CENC、遥控器焦点、最近接力手机优先、HTTPS OTA 重定向白名单、原正式签名证书和 SHA-256 校验。
+- 版本升至 `0.1.46` / `versionCode 47`。正式 Release 由专用 workflow 下载同一次成功 Android CI Artifact，复验正式签名证书和 SHA-256 后创建；缺少 GitHub Actions signing Secrets 时必须失败，不得退回 Debug 签名。
+- 自动化通过不等于真实电视验收；HEVC 实机解码、首播、切集、遥控器、OTA 下载/安装和长时间播放仍需在目标电视测试。
+
 ## [0.1.45] - 2026-12-05（正式发布候选）
 
 ### GitHub Actions 正式签名迁移与旧 Android TV OTA TLS 兼容

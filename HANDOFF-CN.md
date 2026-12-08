@@ -1,3 +1,14 @@
+### 2026-12-08 · v0.1.46 / openhongguo v1.0.8 发布候选
+
+- 版本：`0.1.46` / `versionCode 47`；SDK 精确固定到 `openhongguo v1.0.8` peeled commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`；Gradle IDE fallback 也更新到 1.0.8，但安装包构建仍强制使用自维护 AAR。
+- 保留签名系统：四项 GitHub Actions Secrets 临时解码签名；要求正式 APK 与项目固定证书 SHA-256 一致。Secrets 不完整/无法解锁必须阻止 Release，不可 Debug 签名伪装正式包。
+- Android CI：检出 SDK 固定 commit、运行 Go/mobile-core tests、构建 AAR、Kotlin 单测、Lint、Debug APK、三 ABI/JNI 检查与签名预检；正式签名 APK/Artifact 仅在固定签名密钥有效时生成。
+- 发布 workflow `.github/workflows/publish-v0.1.46.yml` 只在最终 marker 提交对应的 Android CI 成功且仍为 main 最新提交时，下载同一次 artifact、校验证书/SHA-256 并创建正式 Release。
+- SDK 修复要点为 HEVC VPS DPB-aware level normalizer；TV Next 维持 `deviceResets=0` 和空 HTTP 200 不自动更换 MiniReel 身份的边界。
+- 目标电视 HEVC 播放、硬件解码、首播/切集、OTA/安装和持续运行仍待实机验收。
+
+---
+
 # 红果 TV Next 当前交接状态
 
 ### 2026-12-05 · v0.1.45 候选（Actions Secrets 签名与 OTA TLS 兼容）
