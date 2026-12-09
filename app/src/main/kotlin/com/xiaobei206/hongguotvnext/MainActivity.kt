@@ -1,8 +1,6 @@
 package com.xiaobei206.hongguotvnext
 
-import android.content.ClipData
 import android.content.BroadcastReceiver
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -46,7 +44,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -64,7 +61,6 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,18 +105,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.ui.PlayerView
 import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.model.Card
 import com.xiaobei206.hongguotvnext.model.Fav
-import com.xiaobei206.hongguotvnext.model.Feed
 import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.Watch
 import com.xiaobei206.hongguotvnext.model.dayLabel
 import com.xiaobei206.hongguotvnext.model.todayKey
 import com.xiaobei206.hongguotvnext.model.seasonLabel
-import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -636,8 +628,15 @@ private fun BrowseScreen(
                 }
             } else emptyList()
             val cards = if (selectedTab == TvTab.SEARCH && submittedQuery.isBlank()) hotCards else feed?.cards ?: localCards
-            val gridStates = remember { mutableMapOf<TvTab, LazyGridState>() }
-            val gridState = gridStates.getOrPut(selectedTab) { LazyGridState() }
+            val gridStates = mapOf(
+                TvTab.RECOMMEND to androidx.compose.runtime.key("grid-recommend") { rememberLazyGridState() },
+                TvTab.RANK to androidx.compose.runtime.key("grid-rank") { rememberLazyGridState() },
+                TvTab.NEW to androidx.compose.runtime.key("grid-new") { rememberLazyGridState() },
+                TvTab.SEARCH to androidx.compose.runtime.key("grid-search") { rememberLazyGridState() },
+                TvTab.FAVORITES to androidx.compose.runtime.key("grid-favorites") { rememberLazyGridState() },
+                TvTab.HISTORY to androidx.compose.runtime.key("grid-history") { rememberLazyGridState() },
+            )
+            val gridState = gridStates[selectedTab] ?: rememberLazyGridState()
             val scope = rememberCoroutineScope()
 
             LaunchedEffect(selectedTab) {
@@ -1744,14 +1743,16 @@ private fun SettingsScreen(
         updateBusy = true
         updateStatus = "正在查询 GitHub 最新正式版…"
         scope.launch {
+            val currentDownloadedUpdate = downloadedUpdate
             val result = runCatching {
                 withContext(Dispatchers.IO) {
-                    AppUpdateManager.checkLatest(context, BuildConfig.VERSION_NAME)
+                    val info = AppUpdateManager.checkLatest(context, BuildConfig.VERSION_NAME)
+                    val retainedApk = currentDownloadedUpdate ?: AppUpdateManager.loadVerifiedUpdateApk(context)
+                    info to retainedApk
                 }
             }
-            result.onSuccess { info ->
+            result.onSuccess { (info, retainedApk) ->
                 updateInfo = info.takeIf { it.updateAvailable }
-                val retainedApk = downloadedUpdate ?: AppUpdateManager.loadVerifiedUpdateApk(context)
                 downloadedUpdate = retainedApk?.takeIf {
                     info.updateAvailable && it.name == "hongguoTV-next-v${info.version}-universal-release-signed.apk"
                 }

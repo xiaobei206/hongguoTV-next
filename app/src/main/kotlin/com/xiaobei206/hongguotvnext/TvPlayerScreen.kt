@@ -164,9 +164,9 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
 
     // Focus the first menu action only after the menu has entered composition.
     LaunchedEffect(menuVisible, controlsFocused, failure) {
-        if (failure != null || !menuVisible) return@LaunchedEffect
+        if (failure != null) return@LaunchedEffect
         withFrameMillis { }
-        if (controlsFocused) {
+        if (menuVisible && controlsFocused) {
             runCatching { pauseFocus.requestFocus() }
         } else {
             runCatching { rootFocus.requestFocus() }

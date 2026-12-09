@@ -12,7 +12,6 @@ import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.time.Instant
-import java.util.Collections
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -357,6 +356,14 @@ object PhoneDiagnosticClient {
                         Thread.currentThread().interrupt()
                         break
                     }
+                }
+            }
+            synchronized(resolveLock) {
+                preferredResolved = true
+                val abandoned = resolveQueue.size
+                resolveQueue.clear()
+                repeat(abandoned) {
+                    pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
                 }
             }
             if (multicastLockAcquired && multicastLock?.isHeld == true) {
