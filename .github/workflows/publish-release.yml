@@ -11,13 +11,13 @@ permissions:
 
 jobs:
   publish:
-    if: "${ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' }}"
+    if: "${{ github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' }}"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout the exact Android CI source commit
         uses: actions/checkout@v5
         with:
-          ref: ${ github.event.workflow_run.head_sha }}
+          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Read app version and check final release marker
         id: release-marker
@@ -44,7 +44,7 @@ jobs:
         if: steps.release-marker.outputs.matches == 'true'
         shell: bash
         env:
-          TARGET_SHA: ${ github.event.workflow_run.head_sha }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           current="$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" refs/heads/main | awk '{print $1}')"
@@ -59,15 +59,15 @@ jobs:
         if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
         uses: actions/download-artifact@v4
         with:
-          name: hongguoTV-next-${ steps.release-marker.outputs.tag }}-formal-release
-          run-id: ${ github.event.workflow_run.id }}
-          github-token: ${ secrets.GITHUB_TOKEN }}
+          name: hongguoTV-next-${{ steps.release-marker.outputs.tag }}-formal-release
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           path: dist
 
       - name: Verify release assets and pinned signing certificate
         if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
         env:
-          TAG: ${ steps.release-marker.outputs.tag }}
+          TAG: ${{ steps.release-marker.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -81,8 +81,8 @@ jobs:
       - name: Create or verify the tag at the exact candidate commit
         if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
         env:
-          TARGET_SHA: ${ github.event.workflow_run.head_sha }}
-          TAG: ${ steps.release-marker.outputs.tag }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+          TAG: ${{ steps.release-marker.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -104,8 +104,8 @@ jobs:
       - name: Extract release notes from CHANGELOG.md
         if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
         env:
-          TAG: ${ steps.release-marker.outputs.tag }}
-          VERSION: ${ steps.release-marker.outputs.version }}
+          TAG: ${{ steps.release-marker.outputs.tag }}
+          VERSION: ${{ steps.release-marker.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -134,9 +134,9 @@ jobs:
         if: steps.release-marker.outputs.matches == 'true' && steps.current-head.outputs.current == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${ steps.release-marker.outputs.tag }}
-          target_commitish: ${ github.event.workflow_run.head_sha }}
-          name: 红果 TV Next ${ steps.release-marker.outputs.tag }}
+          tag_name: ${{ steps.release-marker.outputs.tag }}
+          target_commitish: ${{ github.event.workflow_run.head_sha }}
+          name: 红果 TV Next ${{ steps.release-marker.outputs.tag }}
           draft: false
           prerelease: false
           make_latest: true
@@ -144,8 +144,8 @@ jobs:
           fail_on_unmatched_files: true
           body_path: dist/release-notes.md
           files: |
-            dist/hongguoTV-next-${ steps.release-marker.outputs.tag }}-universal-release-signed.apk
-            dist/hongguoTV-next-${ steps.release-marker.outputs.tag }}-RELEASE-SHA256SUMS.txt
-            dist/hongguoTV-next-${ steps.release-marker.outputs.tag }}-release-certificate.txt
+            dist/hongguoTV-next-${{ steps.release-marker.outputs.tag }}-universal-release-signed.apk
+            dist/hongguoTV-next-${{ steps.release-marker.outputs.tag }}-RELEASE-SHA256SUMS.txt
+            dist/hongguoTV-next-${{ steps.release-marker.outputs.tag }}-release-certificate.txt
         env:
-          GITHUB_TOKEN: ${ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
