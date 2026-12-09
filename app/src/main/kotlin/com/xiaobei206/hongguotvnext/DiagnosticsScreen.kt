@@ -13,12 +13,14 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -28,11 +30,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +98,7 @@ fun DiagnosticsScreen(
     var selectedFilter by remember { mutableStateOf<DebugCategory?>(null) }
     var logLines by remember { mutableStateOf(emptyList<String>()) }
     var categoryCounts by remember { mutableStateOf(emptyMap<DebugCategory, Int>()) }
+    var storageBytes by remember { mutableLongStateOf(0L) }
     var transferState by remember { mutableStateOf("诊断报告尚未发送") }
     var installCheckSummary by remember { mutableStateOf("尚未执行更新安装专项检测") }
     var resetStatus by remember { mutableStateOf("尚未手动更换匿名设备") }
@@ -101,7 +106,7 @@ fun DiagnosticsScreen(
     var resetConfirmOpen by remember { mutableStateOf(false) }
     var resetInProgress by remember { mutableStateOf(false) }
     var logPanelFocused by remember { mutableStateOf(false) }
-    val logScrollState = rememberScrollState()
+    val logListState = rememberLazyListState()
     val firstCategoryFocusRequester = remember { FocusRequester() }
 
     val enabledCategories = buildSet {
@@ -112,12 +117,14 @@ fun DiagnosticsScreen(
     val visibleLogs = remember(logLines, selectedFilter) {
         selectedFilter?.let { category -> logLines.filter { it.contains("[${category.title}]") } } ?: logLines
     }
+    val displayedLogs = remember(visibleLogs) { visibleLogs.takeLast(700) }
 
     fun refreshLogs() {
         scope.launch {
-            val latest = withContext(Dispatchers.IO) { DebugCenter.readLogs() }
-            logLines = latest
-            categoryCounts = DebugCenter.logCounts()
+            val overview = withContext(Dispatchers.IO) { DebugCenter.readOverview() }
+            logLines = overview.lines
+            categoryCounts = overview.counts
+            storageBytes = overview.storageBytes
         }
     }
 
@@ -296,7 +303,7 @@ fun DiagnosticsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("统一 DEBUG 日志", color = Color(0xFFF3F6FA), fontSize = 19.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "${logLines.size} 条 · ${String.format(Locale.US, "%.1f", DebugCenter.storageBytes() / 1024.0)} KiB",
+                        "${logLines.size} 条 · ${String.format(Locale.US, "%.1f", storageBytes / 1024.0)} KiB",
                         color = Color(0xFF9EACBA), fontSize = 13.sp,
                     )
                 }
@@ -317,43 +324,57 @@ fun DiagnosticsScreen(
                     border = BorderStroke(if (logPanelFocused) 3.dp else 1.dp,
                         if (logPanelFocused) DiagnosticFocusBorder else Color(0xFF263646)),
                 ) {
-                    Column(
-                        Modifier.fillMaxSize().verticalScroll(logScrollState)
-                            .onFocusChanged { logPanelFocused = it.isFocused }
-                            .onPreviewKeyEvent { event ->
-                                if (event.type != KeyEventType.KeyDown) false
-                                else when (event.key) {
-                                    Key.DirectionUp -> {
-                                        val current = logScrollState.value
-                                        if (current <= 0) false else {
-                                            scope.launch { logScrollState.animateScrollTo((current - 240).coerceAtLeast(0)) }
-                                            true
+                    if (displayedLogs.isEmpty()) {
+                        Box(
+                            Modifier.fillMaxSize()
+                                .onFocusChanged { logPanelFocused = it.isFocused }
+                                .focusable()
+                                .padding(18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                if (logLines.isEmpty()) "暂无 DEBUG 事件\n开启对应分类后，事件会在这里按时间汇总。"
+                                else "当前筛选分类没有日志。",
+                                color = Color(0xFF8291A0), fontSize = 15.sp, lineHeight = 22.sp,
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            state = logListState,
+                            modifier = Modifier.fillMaxSize()
+                                .onFocusChanged { logPanelFocused = it.isFocused }
+                                .onPreviewKeyEvent { event ->
+                                    if (event.type != KeyEventType.KeyDown) false
+                                    else when (event.key) {
+                                        Key.DirectionUp -> {
+                                            if (!logListState.canScrollBackward) false
+                                            else {
+                                                scope.launch { logListState.animateScrollBy(-240f) }
+                                                true
+                                            }
                                         }
-                                    }
-                                    Key.DirectionDown -> {
-                                        val current = logScrollState.value
-                                        val maximum = logScrollState.maxValue
-                                        if (current >= maximum) false else {
-                                            scope.launch { logScrollState.animateScrollTo((current + 240).coerceAtMost(logScrollState.maxValue)) }
-                                            true
+                                        Key.DirectionDown -> {
+                                            if (!logListState.canScrollForward) false
+                                            else {
+                                                scope.launch { logListState.animateScrollBy(240f) }
+                                                true
+                                            }
                                         }
+                                        else -> false
                                     }
-                                    else -> false
                                 }
-                            }
-                            .focusable().padding(14.dp),
-                        verticalArrangement = if (visibleLogs.isEmpty()) Arrangement.Center else Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (visibleLogs.isEmpty()) {
-                            Box(Modifier.fillMaxWidth().padding(18.dp), contentAlignment = Alignment.Center) {
-                                Text(if (logLines.isEmpty()) "暂无 DEBUG 事件\n开启对应分类后，事件会在这里按时间汇总。"
-                                    else "当前筛选分类没有日志。",
-                                    color = Color(0xFF8291A0), fontSize = 15.sp, lineHeight = 22.sp)
-                            }
-                        } else {
-                            visibleLogs.takeLast(700).forEach { line ->
-                                Text(line, color = Color(0xFFD2DCE6), fontSize = 11.sp, lineHeight = 15.sp,
-                                    fontFamily = FontFamily.Monospace)
+                                .focusable(),
+                            contentPadding = PaddingValues(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            itemsIndexed(displayedLogs, key = { index, _ -> index }) { _, line ->
+                                Text(
+                                    line,
+                                    color = Color(0xFFD2DCE6),
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                )
                             }
                         }
                     }

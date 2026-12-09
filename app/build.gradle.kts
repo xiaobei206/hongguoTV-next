@@ -23,11 +23,11 @@ if (appPackagingRequested && patchedOpenhongguoAarFile == null) {
 if (appPackagingRequested && patchedOpenhongguoAarFile?.isFile != true) {
     throw GradleException("找不到自维护 openhongguo AAR：${patchedOpenhongguoAarFile?.absolutePath}")
 }
-val releaseKeyPath = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+val releaseKeyPath = providers.environmentVariable("RELEASE_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
 val releaseKeyFile = releaseKeyPath?.let { rootProject.file(it) }
-val releaseKeystorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
-val releaseKeyAlias = System.getenv("RELEASE_KEY_ALIAS")
-val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+val releaseKeystorePassword = providers.environmentVariable("RELEASE_KEYSTORE_PASSWORD").orNull
+val releaseKeyAlias = providers.environmentVariable("RELEASE_KEY_ALIAS").orNull
+val releaseKeyPassword = providers.environmentVariable("RELEASE_KEY_PASSWORD").orNull
 val signingValues = mapOf(
     "RELEASE_KEYSTORE_PATH" to releaseKeyPath,
     "RELEASE_KEYSTORE_PASSWORD" to releaseKeystorePassword,
@@ -76,8 +76,8 @@ android {
         // API 23 keeps one installable build for Android 6.0-era TVs.
         minSdk = 23
         targetSdk = 36
-        versionCode = 50
-        versionName = "0.1.49"
+        versionCode = 51
+        versionName = "0.1.50"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

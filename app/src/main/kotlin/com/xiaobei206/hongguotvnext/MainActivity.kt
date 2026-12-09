@@ -51,13 +51,14 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -88,6 +89,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.zIndex
@@ -113,7 +115,6 @@ import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.model.Card
 import com.xiaobei206.hongguotvnext.model.Fav
 import com.xiaobei206.hongguotvnext.model.Feed
-import com.xiaobei206.hongguotvnext.model.Player
 import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.Watch
 import com.xiaobei206.hongguotvnext.model.dayLabel
@@ -234,17 +235,19 @@ class MainActivity : ComponentActivity() {
                     color = Color.Black,
                     contentColor = TvText
                 ) {
-                    Box(
+                    val fixedScreen = screen == TvScreen.PLAYER ||
+                        screen == TvScreen.SETTINGS ||
+                        screen == TvScreen.PLAYBACK_LAB ||
+                        screen == TvScreen.CALIBRATE_INTERFACE ||
+                        screen == TvScreen.CALIBRATE_VIDEO
+                    val rootModifier = if (
+                        fixedScreen || displayCalibration.isDefault(CalibrationTarget.INTERFACE)
+                    ) {
+                        Modifier.fillMaxSize()
+                    } else {
                         Modifier.fillMaxSize().graphicsLayer {
-                            // Settings and calibration test screens remain fixed and recoverable.
-                            // On app screens, each edge expands independently; this is not a translation.
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
-                            val fixedScreen = screen == TvScreen.PLAYER ||
-                                screen == TvScreen.SETTINGS ||
-                                screen == TvScreen.PLAYBACK_LAB ||
-                                screen == TvScreen.CALIBRATE_INTERFACE ||
-                                screen == TvScreen.CALIBRATE_VIDEO
-                            if (fixedScreen || size.width <= 0f || size.height <= 0f) {
+                            if (size.width <= 0f || size.height <= 0f) {
                                 scaleX = 1f
                                 scaleY = 1f
                                 translationX = 0f
@@ -259,7 +262,8 @@ class MainActivity : ComponentActivity() {
                                 translationY = bounds.top
                             }
                         }
-                    ) {
+                    }
+                    Box(rootModifier) {
                 when (screen) {
                     TvScreen.BROWSE -> stateHolder.SaveableStateProvider("tv-browse") {
                         BrowseScreen(
@@ -632,7 +636,8 @@ private fun BrowseScreen(
                 }
             } else emptyList()
             val cards = if (selectedTab == TvTab.SEARCH && submittedQuery.isBlank()) hotCards else feed?.cards ?: localCards
-            val gridState = rememberLazyGridState()
+            val gridStates = remember { mutableMapOf<TvTab, LazyGridState>() }
+            val gridState = gridStates.getOrPut(selectedTab) { LazyGridState() }
             val scope = rememberCoroutineScope()
 
             LaunchedEffect(selectedTab) {
@@ -1416,94 +1421,6 @@ private fun DetailScreen(
     }
 }
 
-@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-@Composable
-private fun PlayerScreen(model: AppModel, exo: androidx.media3.exoplayer.ExoPlayer, onBack: () -> Unit) {
-    val player = model.player
-    val failure = player.state as? PlayerState.Failed
-    var speedIndex by remember { mutableIntStateOf(Player.speeds.indexOf(player.speed).coerceAtLeast(0)) }
-    Column(
-        Modifier.fillMaxSize().background(Color.Black).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    player.page?.series?.title.orEmpty().ifBlank { "红果 TV 播放器" },
-                    fontSize = 23.sp, color = TvText, fontWeight = FontWeight.Bold
-                )
-                Text("第 ${player.number} 集 · ${playerStateLabel(player.state)}", color = TvMuted, fontSize = 14.sp)
-            }
-            TvActionButton("返回", onClick = onBack)
-        }
-        AndroidView(
-            factory = { context ->
-                PlayerView(context).apply {
-                    useController = false
-                    this.player = exo
-                    setKeepContentOnPlayerReset(true)
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                }
-            },
-            update = { view -> if (view.player !== exo) view.player = exo },
-            modifier = Modifier.fillMaxWidth().weight(1f)
-        )
-        failure?.let { failed ->
-            Column(
-                Modifier.fillMaxWidth().background(TvPanel, RoundedCornerShape(10.dp)).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("播放失败：${failed.message}", color = TvText, fontSize = 16.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    TvActionButton("重新尝试", onClick = { player.retry() }, prominent = true)
-                    if (failed.diagnostic?.canRefreshDevice == true) {
-                        TvActionButton("更换匿名设备重试", onClick = { player.retryWithFreshDevice() })
-                    }
-                }
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TvActionButton(
-                if (player.video.wantsToPlay && player.video.status != com.xiaobei206.hongguotvnext.model.TimeControl.PAUSED) "暂停" else "播放",
-                prominent = true,
-                onClick = { player.togglePause() }
-            )
-            TvActionButton("后退 10 秒", onClick = { player.skip(-10.0) })
-            TvActionButton("前进 10 秒", onClick = { player.skip(10.0) })
-            TvActionButton("上一集", onClick = { player.step(-1) })
-            TvActionButton("下一集", onClick = { player.step(1) })
-            TvActionButton("${player.speed}×", onClick = {
-                speedIndex = (speedIndex + 1) % Player.speeds.size
-                player.chooseSpeed(Player.speeds[speedIndex])
-            })
-            TvActionButton(
-                if (player.quality > 0) "${player.quality}P" else "清晰度",
-                onClick = {
-                    val qualities = player.qualities
-                    if (qualities.isNotEmpty()) {
-                        val current = qualities.indexOf(player.quality).coerceAtLeast(-1)
-                        player.chooseQuality(qualities[(current + 1) % qualities.size])
-                    }
-                }
-            )
-        }
-        Text("位置 ${formatPosition(player.video.position)} / ${formatPosition(player.video.duration)}", color = TvMuted, fontSize = 13.sp)
-    }
-}
-
-private fun playerStateLabel(state: PlayerState): String = when (state) {
-    PlayerState.Idle -> "待机"
-    PlayerState.Resolving -> "正在解析视频"
-    PlayerState.ResettingDevice -> "正在恢复设备"
-    PlayerState.Buffering -> "缓冲中"
-    PlayerState.Playing -> "播放中"
-    is PlayerState.Failed -> "播放失败：${state.message}"
-}
-
 @Composable
 private fun HandoffToggleRow(
     enabled: Boolean,
@@ -1511,16 +1428,33 @@ private fun HandoffToggleRow(
     controlEnabled: Boolean = true
 ) {
     var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth()
+            .onFocusChanged { focused = it.isFocused }
+            .zIndex(if (focused) 1f else 0f)
+            .graphicsLayer {
+                if (focused) {
+                    scaleX = 1.025f
+                    scaleY = 1.025f
+                }
+            }
+            .shadow(if (focused) 5.dp else 0.dp, shape)
+            .toggleable(
+                value = enabled,
+                enabled = controlEnabled,
+                role = Role.Switch,
+                onValueChange = onEnabledChange,
+            ),
         color = if (focused) TvFocus else TvPanel,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (focused) TvAccent else TvPanelRaised),
-        shadowElevation = if (focused) 4.dp else 0.dp
+        shape = shape,
+        border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) TvFocusBorder else TvPanelRaised),
+        shadowElevation = 0.dp
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Column(
                 Modifier.weight(1f),
@@ -1539,12 +1473,36 @@ private fun HandoffToggleRow(
                     fontSize = 14.sp
                 )
             }
-            Switch(
-                modifier = Modifier.onFocusChanged { focused = it.isFocused },
-                checked = enabled,
-                onCheckedChange = onEnabledChange,
-                enabled = controlEnabled
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Box(
+                    Modifier.size(width = 54.dp, height = 30.dp)
+                        .background(
+                            when {
+                                !controlEnabled -> Color(0xFF394450)
+                                focused && enabled -> Color(0xFF27674E)
+                                enabled -> Color(0xFF65D6A5)
+                                else -> Color(0xFF465361)
+                            },
+                            CircleShape,
+                        )
+                        .padding(3.dp),
+                    contentAlignment = if (enabled) Alignment.CenterEnd else Alignment.CenterStart,
+                ) {
+                    Box(
+                        Modifier.size(22.dp)
+                            .background(if (focused) Color(0xFF17202A) else TvText, CircleShape)
+                    )
+                }
+                Text(
+                    if (enabled) "已开启" else "已关闭",
+                    color = if (focused) Color(0xFF18212B) else if (enabled) Color(0xFF65D6A5) else TvMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
         }
     }
 }
@@ -1607,7 +1565,7 @@ private fun SettingsScreen(
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
     var updateStatus by remember { mutableStateOf("尚未检查更新") }
-    var installerFallbackRequired by remember { mutableStateOf(AppUpdateManager.isFallbackRequired(context)) }
+    var installerFallbackRequired by remember { mutableStateOf(false) }
     var exportedInstallLocation by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(context) {
@@ -1819,17 +1777,21 @@ private fun SettingsScreen(
         updateBusy = true
         updateProgress = 0
         updateStatus = "准备下载 v${info.version}…"
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
         scope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) {
                     AppUpdateManager.downloadAndVerify(context, info) { progress ->
                         scope.launch {
-                            updateProgress = progress
-                            updateStatus = "正在下载 v${info.version} · $progress%"
+                            if (!finished.get()) {
+                                updateProgress = progress
+                                updateStatus = "正在下载 v${info.version} · $progress%"
+                            }
                         }
                     }
                 }
             }
+            finished.set(true)
             result.onSuccess { file ->
                 downloadedUpdate = file
                 installerFallbackRequired = AppUpdateManager.isFallbackRequired(context)
@@ -1923,17 +1885,19 @@ private fun SettingsScreen(
                 "手动检查 GitHub 正式版；不会自动下载或安装",
             onClick = ::checkForUpdates
         )
-        updateInfo?.let { info ->
-            val localApk = downloadedUpdate
+        val localApk = downloadedUpdate
+        val pendingVersion = updateInfo?.version
+            ?: localApk?.let { AppUpdateManager.extractReleaseApkVersion(it.name) }
+        if (pendingVersion != null) {
             SettingsActionRow(
                 title = when {
-                    updateBusy -> "正在处理 v${info.version} · $updateProgress%"
-                    localApk != null -> "安装更新 v${info.version}"
-                    else -> "下载更新 v${info.version}"
+                    updateBusy -> "正在处理 v${pendingVersion} · $updateProgress%"
+                    localApk != null -> "安装更新 v${pendingVersion}"
+                    else -> "下载更新 v${pendingVersion}"
                 },
                 description = when {
                     updateBusy -> updateStatus
-                    localApk != null -> "APK 已下载并通过 SHA-256 校验；点击后由 Android 安装器确认"
+                    localApk != null -> "本地已有通过 SHA-256 校验的安装包；点击后由 Android 安装器确认"
                     else -> "下载正式签名 Universal APK，并校验 SHA-256"
                 },
                 onClick = {
@@ -1953,9 +1917,7 @@ private fun SettingsScreen(
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "优先保存至公共 Download；失败后使用系统文件选择器"
                         else -> "通过系统文件选择器选择公共存储位置；文件选择器不可用时保存到外部缓存"
                     },
-                    onClick = {
-                        if (!updateBusy) exportDownloadedUpdate()
-                    }
+                    onClick = { if (!updateBusy) exportDownloadedUpdate() }
                 )
                 if (exportedInstallLocation != null) {
                     Text(
@@ -1971,9 +1933,9 @@ private fun SettingsScreen(
                     fontSize = 12.sp,
                 )
             }
-            if (info.releaseNotes.isNotBlank()) {
+            updateInfo?.releaseNotes?.takeIf { it.isNotBlank() }?.let { notes ->
                 Text(
-                    info.releaseNotes.take(320),
+                    notes.take(320),
                     color = TvMuted,
                     fontSize = 13.sp,
                     maxLines = 3,

@@ -82,7 +82,9 @@ class TvHandoffServer(context: Context) {
         ArrayBlockingQueue(MAX_CLIENT_QUEUE),
         { task -> Thread(task, "hongguotv-handoff-client").apply { isDaemon = true } },
         ThreadPoolExecutor.AbortPolicy(),
-    )
+    ).apply {
+        allowCoreThreadTimeOut(true)
+    }
 
     private val started = AtomicBoolean(false)
 

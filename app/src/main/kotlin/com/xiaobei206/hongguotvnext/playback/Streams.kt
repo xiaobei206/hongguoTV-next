@@ -74,7 +74,6 @@ class StreamSource(
 
     @Volatile var good = 0
     private var file: File? = null
-    private var failure: IOException? = null
 
     fun hasMemoryAt(position: Long): Boolean = mediaCache.hasMemoryAt(cacheKey, position)
     fun readMemory(position: Long, target: ByteArray, offset: Int, length: Int): Int =
@@ -87,7 +86,6 @@ class StreamSource(
     @Synchronized
     fun prepare(): File {
         file?.let { return it }
-        failure?.let { throw it }
         var last = IOException("没有视频地址")
         for ((i, source) in sources.withIndex()) {
             try {
@@ -110,7 +108,6 @@ class StreamSource(
                 last = IOException(e)
             }
         }
-        failure = last
         throw last
     }
 
@@ -211,6 +208,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var end = 0L // past the last byte wanted
     private var source = 0
     private var tries = 0 // downloads of this range that broke off
+    private var bytesSinceRetry = 0L
     private var opened = false
 
     override fun open(dataSpec: DataSpec): Long {
@@ -225,6 +223,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) f.size else minOf(f.size, position + dataSpec.length)
         source = s.good
         tries = 0
+        bytesSinceRetry = 0L
         if (position < end && !s.hasMemoryAt(position)) connect()
         opened = true
         transferStarted(dataSpec)
@@ -264,6 +263,11 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             }
             if (n > 0) {
                 s.recordNetworkBytes(n.toLong())
+                bytesSinceRetry += n.toLong()
+                if (bytesSinceRetry >= 128L * 1024L) {
+                    tries = 0
+                    bytesSinceRetry = 0L
+                }
                 // Store the original bytes before in-place CENC decryption.
                 s.markActive(readPosition)
                 s.storeMemory(readPosition, buffer, offset, n, priority = PlaybackMediaCache.PRIORITY_ACTIVE_HOT)
@@ -300,6 +304,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         if (tries >= 2 || Thread.currentThread().isInterrupted) return false
         registry.noteNetworkTrouble()
         tries++
+        bytesSinceRetry = 0L
         source = (source + 1) % s.sources.size
         return true
     }

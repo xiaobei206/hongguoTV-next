@@ -50,6 +50,24 @@ data class DisplayCalibration(
         )
     }
 
+    /** True when a target uses the untouched full viewport and needs no graphics transform. */
+    fun isDefault(target: CalibrationTarget): Boolean {
+        val c = normalized()
+        return if (target == CalibrationTarget.INTERFACE) {
+            c.interfaceScalePercent == MAX_SCALE_PERCENT &&
+                c.interfaceLeftExpandSteps == 0 &&
+                c.interfaceRightExpandSteps == 0 &&
+                c.interfaceTopExpandSteps == 0 &&
+                c.interfaceBottomExpandSteps == 0
+        } else {
+            c.videoScalePercent == MAX_SCALE_PERCENT &&
+                c.videoLeftExpandSteps == 0 &&
+                c.videoRightExpandSteps == 0 &&
+                c.videoTopExpandSteps == 0 &&
+                c.videoBottomExpandSteps == 0
+        }
+    }
+
     /** Returns the exact edge positions previewed on the full-screen calibration target. */
     fun bounds(target: CalibrationTarget, widthPx: Float, heightPx: Float): CalibrationRect {
         val c = normalized()

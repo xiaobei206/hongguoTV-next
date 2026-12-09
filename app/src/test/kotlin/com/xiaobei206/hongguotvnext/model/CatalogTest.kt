@@ -500,69 +500,6 @@ class CatalogTest {
         assertEquals("c", f.cards.last().id) // the third page, not the second again
         assertTrue(f.more)
     }
-}
-
-class StoreTest {
-    /** What the viewer watched and saved survives a restart, in files the macOS app's Go code reads and writes too. */
-    @Test
-    fun historyAndFavoritesPersist() {
-        val dir = tempDir()
-        val h = History(dir)
-        h.record(Watch(seriesID = "1", title = "甲", episode = 3, position = 12.5))
-        h.record(Watch(seriesID = "2", title = "乙", episode = 1))
-        h.record(Watch(seriesID = "1", title = "甲", episode = 4))
-        h.flush()
-        val f = Favorites(dir)
-        assertTrue(f.toggle(Fav.of(Card("9", "收藏的剧", episodes = 60))))
-        assertTrue(f.has("9"))
-        f.add(Fav(seriesID = "8", title = "另一部"))
-        f.flush()
-
-        val h2 = History(dir)
-        assertEquals(listOf("1", "2"), h2.list.map { it.seriesID })
-        assertEquals(4, h2.get("1")?.episode)
-        val f2 = Favorites(dir)
-        assertEquals(listOf("8", "9"), f2.list.map { it.seriesID })
-        assertEquals("60 集", f2.cards.last().sub)
-        assertFalse(f2.toggle(Fav(seriesID = "9", title = "")))
-        assertFalse(f2.has("9"))
-
-        // A file the Go app wrote, with nanoseconds and an offset.
-        val goDir = File(dir, "go").apply { mkdirs() }
-        File(goDir, "history.json").writeText(
-            """
-            [{"series_id":"7","title":"浅浅归聿","episode":7,"position":42.1,"updated":"2026-11-05T16:02:03.123456789+08:00"},
-             {"series_id":"8","title":"无进度","episode":1,"updated":"2026-11-05T08:00:00Z"}]
-            """.trimIndent(),
-        )
-        val h3 = History(goDir)
-        assertEquals(2, h3.list.size)
-        assertEquals(42.1, h3.get("7")!!.position, 0.0)
-        assertEquals(emptyList<Int>(), h3.get("7")?.watched)
-        val updated = h3.get("7")!!.updated
-        assertTrue(abs(updated.toEpochMilli() / 1000.0 - 1_793_865_723.123) < 0.01)
-    }
-
-    /** The episodes watched add up as the viewer goes on, and a later record that doesn't mention them keeps them. */
-    @Test
-    fun historyKeepsWatchedEpisodes() {
-        val dir = tempDir()
-        val h = History(dir)
-        h.record(Watch(seriesID = "1", episode = 3, finished = true, watched = listOf(3)))
-        h.record(Watch(seriesID = "1", episode = 1, watched = listOf(1)))
-        h.record(Watch(seriesID = "1", episode = 2, position = 5.0))
-        h.record(Watch(seriesID = "2", episode = 1))
-        h.record(Watch(seriesID = "1", episode = 3, watched = listOf(3)))
-        assertEquals(listOf(1, 3), h.get("1")?.watched)
-        assertEquals(emptyList<Int>(), h.get("2")?.watched)
-        h.flush()
-        assertEquals(listOf(1, 3), History(dir).get("1")?.watched)
-
-        assertTrue(watchedEnough(54.0, 60.0, finished = false))
-        assertFalse(watchedEnough(53.0, 60.0, finished = false))
-        assertFalse(watchedEnough(5.0, 0.0, finished = false)) // the length isn't known yet
-        assertTrue(watchedEnough(0.0, 0.0, finished = true))
-    }
 
     @Test
     fun leavingDuringResettingDeviceCancelsRetry() = runTest {
@@ -634,6 +571,69 @@ class StoreTest {
         runCurrent()
         assertTrue(model.player.danmaku.isEmpty())
         assertTrue(catalog.calls.none { it.startsWith("danmaku:") })
+    }
+}
+
+class StoreTest {
+    /** What the viewer watched and saved survives a restart, in files the macOS app's Go code reads and writes too. */
+    @Test
+    fun historyAndFavoritesPersist() {
+        val dir = tempDir()
+        val h = History(dir)
+        h.record(Watch(seriesID = "1", title = "甲", episode = 3, position = 12.5))
+        h.record(Watch(seriesID = "2", title = "乙", episode = 1))
+        h.record(Watch(seriesID = "1", title = "甲", episode = 4))
+        h.flush()
+        val f = Favorites(dir)
+        assertTrue(f.toggle(Fav.of(Card("9", "收藏的剧", episodes = 60))))
+        assertTrue(f.has("9"))
+        f.add(Fav(seriesID = "8", title = "另一部"))
+        f.flush()
+
+        val h2 = History(dir)
+        assertEquals(listOf("1", "2"), h2.list.map { it.seriesID })
+        assertEquals(4, h2.get("1")?.episode)
+        val f2 = Favorites(dir)
+        assertEquals(listOf("8", "9"), f2.list.map { it.seriesID })
+        assertEquals("60 集", f2.cards.last().sub)
+        assertFalse(f2.toggle(Fav(seriesID = "9", title = "")))
+        assertFalse(f2.has("9"))
+
+        // A file the Go app wrote, with nanoseconds and an offset.
+        val goDir = File(dir, "go").apply { mkdirs() }
+        File(goDir, "history.json").writeText(
+            """
+            [{"series_id":"7","title":"浅浅归聿","episode":7,"position":42.1,"updated":"2026-11-05T16:02:03.123456789+08:00"},
+             {"series_id":"8","title":"无进度","episode":1,"updated":"2026-11-05T08:00:00Z"}]
+            """.trimIndent(),
+        )
+        val h3 = History(goDir)
+        assertEquals(2, h3.list.size)
+        assertEquals(42.1, h3.get("7")!!.position, 0.0)
+        assertEquals(emptyList<Int>(), h3.get("7")?.watched)
+        val updated = h3.get("7")!!.updated
+        assertTrue(abs(updated.toEpochMilli() / 1000.0 - 1_793_865_723.123) < 0.01)
+    }
+
+    /** The episodes watched add up as the viewer goes on, and a later record that doesn't mention them keeps them. */
+    @Test
+    fun historyKeepsWatchedEpisodes() {
+        val dir = tempDir()
+        val h = History(dir)
+        h.record(Watch(seriesID = "1", episode = 3, finished = true, watched = listOf(3)))
+        h.record(Watch(seriesID = "1", episode = 1, watched = listOf(1)))
+        h.record(Watch(seriesID = "1", episode = 2, position = 5.0))
+        h.record(Watch(seriesID = "2", episode = 1))
+        h.record(Watch(seriesID = "1", episode = 3, watched = listOf(3)))
+        assertEquals(listOf(1, 3), h.get("1")?.watched)
+        assertEquals(emptyList<Int>(), h.get("2")?.watched)
+        h.flush()
+        assertEquals(listOf(1, 3), History(dir).get("1")?.watched)
+
+        assertTrue(watchedEnough(54.0, 60.0, finished = false))
+        assertFalse(watchedEnough(53.0, 60.0, finished = false))
+        assertFalse(watchedEnough(5.0, 0.0, finished = false)) // the length isn't known yet
+        assertTrue(watchedEnough(0.0, 0.0, finished = true))
     }
 
 
