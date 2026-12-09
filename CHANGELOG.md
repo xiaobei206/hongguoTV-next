@@ -1,3 +1,11 @@
+## [0.1.47] - 2026-12-09 · MiniReel 空响应自动身份恢复与开心果对齐
+
+- 对齐开心果 Android 的播放身份恢复规则：播放接口返回空 HTTP 2xx 响应或业务码 `110001` 时，刷新独立 MiniReel 匿名播放身份，并在当前播放路线重试一次；若仍失败，继续按现有有限路线顺序回退。
+- 恢复只影响独立 MiniReel 播放身份；共享片库匿名身份继续保持隔离，`deviceResets=0` 不变，不因普通播放失败而重置；收藏、历史、播放进度、缓存和设置不受影响。
+- 删除 TV 专用的“空响应不刷新 MiniReel”覆盖与反向测试，重新启用固定 openhongguo v1.0.8 中的身份刷新回归测试。
+- 版本升至 `0.1.47` / `versionCode 48`。CI 检查 SDK Go/mobile-core、App 单测、Lint、ABI/JNI、APK 构建、正式签名证书和 SHA-256。
+- 自动化通过不等于真实电视播放验收；仍需在目标电视检查空响应分集、首播、切集和连续播放。
+
 ## [0.1.46] - 2026-12-08 · openhongguo v1.0.8 HEVC DPB 修复
 
 - Android Go/WASM SDK AAR 精确固定升级到自有 `openhongguo v1.0.8` peeled commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`；CI 先核对固定源码 commit，再应用开心果诊断补丁，运行 SDK/mobile-core Go 测试并构建新的 Android AAR。

@@ -1219,45 +1219,6 @@ for path in (
 print("Patched openhongguo source with structured API, anonymous-profile, and safe transport diagnostics.")
 
 
-# TV-specific: an empty HTTP 2xx playback response is ambiguous and must not
-# rotate the independent MiniReel profile. Keep the new SDK's explicit 110001
-# recovery, while leaving the shared catalog profile and IndexedDB untouched.
-replace_once(
-    "sdk/mini_reel.go",
-    """func shouldRefreshMiniReel(err error) bool {
-	if errors.Is(err, ErrAnonymousLimited) {
-		return true
-	}
-	var code *CodeError
-	return errors.As(err, &code) && code.Code == 110001
-}""",
-    """func shouldRefreshMiniReel(err error) bool {
-	var code *CodeError
-	return errors.As(err, &code) && code.Code == 110001
-}""",
-)
-
-replace_function(
-    "sdk/mini_reel_route_test.go",
-    "TestMiniReelRefreshesIdentityAndRetriesCurrentRouteAfterEmptyResponse",
-    """func TestMiniReelEmptyResponseDoesNotRefreshIdentity(t *testing.T) {
-	f := &miniReelPlaybackFixture{mode: miniReelRouteEmptySingle}
-	client := newMiniReelRouteClient(t, f, 0)
-
-	_, err := client.ResolvePlayback(context.Background(), "7100000000000201", sdk.PlaybackOptions{})
-	if err == nil {
-		t.Fatal("expected empty playback response to remain an error")
-	}
-	normalRegs, miniRegs, _, single, _, _, _ := f.snapshot()
-	if normalRegs != 1 || miniRegs != 1 {
-		t.Fatalf("empty response rotated an identity: normal/MiniReel registrations = %d/%d, want 1/1", normalRegs, miniRegs)
-	}
-	if single < 1 {
-		t.Fatalf("single route calls = %d, want at least 1", single)
-	}
-}""",
-)
-
 # Keep the TV's VLC pipe scheduling regression test. Core v1.0.7 already
 # contains the bounded ffmpeg completion wait in play.go; repeat the test to
 # ensure end-of-stream is not mistaken for a user stop on fast local players.
@@ -1291,4 +1252,4 @@ replace_function(
 for path in ("sdk/mini_reel.go", "sdk/mini_reel_route_test.go", "internal/media/play_test.go"):
     subprocess.run(["gofmt", "-w", str(ROOT / path)], check=True)
 
-print("Applied TV Next v1.0.7 policy: empty HTTP 200 does not rotate MiniReel identity; 110001 refresh and VLC pipe stress test remain.")
+print("Applied TV Next MiniReel recovery parity: empty HTTP 2xx and business code 110001 refresh the independent playback identity; shared catalog identity and VLC pipe regression policy remain unchanged.")
