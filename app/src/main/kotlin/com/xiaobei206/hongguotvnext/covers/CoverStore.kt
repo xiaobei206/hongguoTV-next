@@ -305,8 +305,6 @@ class CoverStore(private val dir: File) {
                             null
                         } else {
                             bytes
-                        } else {
-                            bytes
                         }
                     }
                 }
