@@ -1944,7 +1944,7 @@ private fun SettingsScreen(
                         updateBusy -> updateStatus
                         exportedInstallLocation != null -> "上次导出位置：$exportedInstallLocation"
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "优先保存至公共 Download；失败后使用系统文件选择器"
-                        else -> "通过系统文件选择器选择公共存储位置；文件选择器不可用时保存到外部缓存",
+                        else -> "通过系统文件选择器选择公共存储位置；文件选择器不可用时保存到外部缓存"
                     },
                     onClick = {
                         if (!updateBusy) exportDownloadedUpdate()
