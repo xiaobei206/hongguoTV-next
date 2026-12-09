@@ -561,6 +561,7 @@ internal object AppUpdateManager {
         error.message?.replace('\n', ' ')?.replace('\r', ' ')?.take(400)
             ?: error.javaClass.simpleName
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     fun exportToDownloads(context: Context, apkFile: File): String {
         require(apkFile.isFile && apkFile.length() > 0L) { "待导出的 APK 不存在或为空" }
         require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { "此 Android 版本应使用系统文件选择器导出" }
