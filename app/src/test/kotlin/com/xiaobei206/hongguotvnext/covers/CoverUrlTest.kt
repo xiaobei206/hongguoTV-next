@@ -43,4 +43,15 @@ class CoverUrlTest {
         assertTrue(coverCandidateUrls("  ").isEmpty())
         assertTrue(coverCandidateUrls("file:///poster.jpg").isEmpty())
     }
+
+    @Test
+    fun boundedStreamReaderRejectsUnknownLengthOversizedResponses() {
+        val exactLimit = readLimitedBytes(java.io.ByteArrayInputStream(byteArrayOf(1, 2, 3)), 3)
+        assertEquals(listOf<Byte>(1, 2, 3), exactLimit?.toList())
+
+        val overLimit = readLimitedBytes(java.io.ByteArrayInputStream(byteArrayOf(1, 2, 3, 4)), 3)
+        assertEquals(null, overLimit)
+    }
+
+
 }

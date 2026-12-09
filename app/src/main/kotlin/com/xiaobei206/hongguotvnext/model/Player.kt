@@ -1,5 +1,7 @@
 package com.xiaobei206.hongguotvnext.model
 
+import com.xiaobei206.hongguotvnext.playback.PlaybackMediaCache
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -197,7 +199,7 @@ class Player internal constructor(
     private var startPaused by mutableStateOf(false) // the episode starting shows without playing
 
     /** Whether comments fly over the video: on unless the viewer turned them off. */
-    var showDanmaku by mutableStateOf(true)
+    var showDanmaku by mutableStateOf(app.danmakuSupported)
         private set
 
     /** The comments on the episode starting or playing, as many as have come, in the order they came. */
@@ -505,8 +507,14 @@ class Player internal constructor(
     fun leave() {
         isPresented = false
         if (inPictureInPicture) return
+        prefetchJob?.cancel()
+        prefetchJob = null
+        danmakuJob?.cancel()
+        danmakuJob = null
+        danmakuFor = ""
+        danmaku = emptyList()
         video.pause()
-        if (state == PlayerState.Resolving) {
+        if (state == PlayerState.Resolving || state == PlayerState.ResettingDevice) {
             gen++
             pending = false
             state = PlayerState.Idle
@@ -584,8 +592,9 @@ class Player internal constructor(
 
     /** Shows the comments over the video, the episode's own, or hides them; the episodes after follow suit. */
     fun chooseDanmaku(on: Boolean) {
-        showDanmaku = on
-        if (!on) {
+        val effective = on && app.danmakuSupported
+        showDanmaku = effective
+        if (!effective) {
             dropDanmaku()
             return
         }
@@ -600,7 +609,7 @@ class Player internal constructor(
      * those that came, and the episode's next start tries afresh.
      */
     private fun loadDanmaku(seriesID: String, episode: String) {
-        if (!showDanmaku || episode == danmakuFor) return
+        if (!app.danmakuSupported || !showDanmaku || episode == danmakuFor) return
         dropDanmaku()
         danmakuFor = episode
         danmakuJob = app.scope.launch {
@@ -815,7 +824,7 @@ class Player internal constructor(
                         prewarmStatus = "正在把第 " + item.first + " 集正文预取到 RAM"
                         try {
                             val retained = runInterruptible(Dispatchers.IO) {
-                                streams.prefetchMedia(item.second.uri, perEpisodeBudget, priority = (prepared.size - index + 2).coerceAtLeast(1))
+                                streams.prefetchMedia(item.second.uri, perEpisodeBudget, priority = PlaybackMediaCache.prefetchPriority(index))
                             }
                             debugLog { "prewarm retained bytes=" + retained + "; flash cache disabled" }
                         } catch (e: CancellationException) {

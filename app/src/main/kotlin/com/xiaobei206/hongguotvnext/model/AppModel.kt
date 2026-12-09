@@ -33,6 +33,7 @@ class AppModel(
     val scope: CoroutineScope,
     video: Video,
     private val streams: Streams,
+    val danmakuSupported: Boolean = true,
 ) {
     val history = History(dataDir)
     val favorites = Favorites(dataDir)
@@ -92,7 +93,7 @@ class AppModel(
         if (s.day == todayKey()) newDate = s.newDate
         player.chooseSpeed(s.speed)
         s.quality?.let(player::chooseQuality)
-        player.chooseDanmaku(s.danmaku)
+        player.chooseDanmaku(danmakuSupported && s.danmaku)
     }
 
     /** Writes what is waiting to be saved, as the app leaves the screen. */

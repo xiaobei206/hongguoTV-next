@@ -79,7 +79,9 @@ object DebugCenter {
             setFlag(category, true)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(category.preferenceKey, true).commit()
-            if (category == DebugCategory.APP_DATA) onAppDataDebugEnabled?.invoke()
+            if (category == DebugCategory.APP_DATA || category == DebugCategory.PLAYBACK) {
+                onAppDataDebugEnabled?.invoke()
+            }
             enqueue(category, "DEBUG 已开启", force = true)
         } else {
             enqueue(category, "DEBUG 已关闭", force = true)

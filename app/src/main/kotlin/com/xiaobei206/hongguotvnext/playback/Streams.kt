@@ -170,7 +170,7 @@ class StreamSource(
             val bytes = out.toByteArray()
             // Header and CENC index ranges are part of resource prewarming. Keep the original
             // bytes in RAM so playback can reuse them at the same file offsets.
-            if (bytes.isNotEmpty()) mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = 2)
+            if (bytes.isNotEmpty()) mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = PlaybackMediaCache.PRIORITY_HEADER)
             return bytes to total
         } catch (e: IOException) {
             if (e !is InterruptedIOException) mediaCache.noteNetworkTrouble()
@@ -265,7 +265,8 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             if (n > 0) {
                 s.recordNetworkBytes(n.toLong())
                 // Store the original bytes before in-place CENC decryption.
-                s.storeMemory(readPosition, buffer, offset, n, priority = 4)
+                s.markActive(readPosition)
+                s.storeMemory(readPosition, buffer, offset, n, priority = PlaybackMediaCache.PRIORITY_ACTIVE_HOT)
                 layout?.decrypt(buffer, offset, n, readPosition)
                 position += n
                 s.markActive(position)

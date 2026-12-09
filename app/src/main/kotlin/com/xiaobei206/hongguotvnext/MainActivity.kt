@@ -1228,15 +1228,13 @@ private fun DetailScreen(
             Text("共 ${series?.episodeCount ?: page.episodes.size} 集", color = TvMuted, fontSize = 15.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TvActionButton(
-                    "继续播放",
+                    model.resumePoint(page).label,
                     enabled = page.episodes.isNotEmpty(),
                     prominent = true,
-                    modifier = episodeEntryModifier.focusRequester(continueFocusRequester),
+                    modifier = Modifier.focusRequester(continueFocusRequester),
                     onClick = {
-                        val watch = model.history.get(seriesId)
-                        val episode = watch?.episode ?: 1
-                        val position = if (watch != null && !watch.finished) maxOf(0.0, watch.position - 3.0) else 0.0
-                        onPlay(seriesId, episode, position)
+                        val resume = model.resumePoint(page)
+                        onPlay(resume.seriesID, resume.number, resume.start)
                     }
                 )
                 TvActionButton(
@@ -1605,14 +1603,23 @@ private fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var downloadedUpdate by remember(context) {
-        mutableStateOf(AppUpdateManager.loadVerifiedUpdateApk(context))
-    }
+    var downloadedUpdate by remember(context) { mutableStateOf<File?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
     var updateStatus by remember { mutableStateOf("尚未检查更新") }
     var installerFallbackRequired by remember { mutableStateOf(AppUpdateManager.isFallbackRequired(context)) }
     var exportedInstallLocation by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(context) {
+        val (verifiedApk, fallbackRequired) = withContext(Dispatchers.IO) {
+            val apk = AppUpdateManager.loadVerifiedUpdateApk(context)
+            apk to (apk != null && AppUpdateManager.isFallbackRequired(context))
+        }
+        if (downloadedUpdate == null) {
+            downloadedUpdate = verifiedApk
+            installerFallbackRequired = fallbackRequired
+        }
+    }
 
     val documentExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument(AppUpdateManager.APK_MIME_TYPE),
@@ -1719,7 +1726,7 @@ private fun SettingsScreen(
                 updateStatus = "公共 Download 写入失败（${error.javaClass.simpleName}），改用系统文件选择器…"
                 launchDocumentExport(file)
             }
-            updateBusy = false
+            if (result.isSuccess) updateBusy = false
         }
     }
 

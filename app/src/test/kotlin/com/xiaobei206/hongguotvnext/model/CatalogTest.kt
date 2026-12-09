@@ -563,4 +563,78 @@ class StoreTest {
         assertFalse(watchedEnough(5.0, 0.0, finished = false)) // the length isn't known yet
         assertTrue(watchedEnough(0.0, 0.0, finished = true))
     }
+
+    @Test
+    fun leavingDuringResettingDeviceCancelsRetry() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val catalog = object : FakeCatalog() {
+            override suspend fun resetDevice() {
+                super.resetDevice()
+                gate.await()
+            }
+        }
+        val video = FakeVideo()
+        val model = testModel(backgroundScope, catalog, video)
+        catalog.series["1"] = Series(id = "1", title = "甲", episodeCount = 2, platform = PlatformType.OUTER)
+        catalog.episodes["1"] = episodes("1", 2)
+
+        val player = model.player
+        player.play("1", 1)
+        runCurrent()
+        assertTrue(player.state is PlayerState.Failed)
+
+        catalog.playbacks["1e1"] = PlaybackResult(
+            playback = Playback(
+                episodeId = "1e1",
+                streams = listOf(Stream(definition = "720p", url = "https://cdn/1e1.mp4")),
+            ),
+        )
+        player.retryWithFreshDevice()
+        runCurrent()
+        assertEquals(PlayerState.ResettingDevice, player.state)
+
+        player.leave()
+        assertEquals(PlayerState.Idle, player.state)
+        assertFalse(player.isPresented)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(PlayerState.Idle, player.state)
+        assertFalse(video.hasItem)
+        assertFalse(video.wantsToPlay)
+    }
+
+    @Test
+    fun danmakuUnsupportedNeverFetchesEvenWhenSessionHadDanmakuEnabled() = runTest {
+        val dir = tempDir()
+        val dataDir = File(dir, "data").apply { mkdirs() }
+        File(dataDir, "session.json").writeText("""{"danmaku":true}""")
+        val catalog = FakeCatalog().apply {
+            playable("1", 1)
+            danmaku["1e1"] = mapOf(
+                "" to dev.openhongguo.DanmakuPage(
+                    items = listOf(dev.openhongguo.Danmaku(id = "d1", text = "测试弹幕", offsetMs = 500)),
+                ),
+            )
+        }
+        val model = AppModel(
+            catalog,
+            dataDir,
+            File(dir, "cache"),
+            backgroundScope,
+            FakeVideo(),
+            Streams { _, _ -> "kaixinguo-stream://episode/test.mp4" },
+            danmakuSupported = false,
+        )
+        assertFalse(model.player.showDanmaku)
+        model.player.chooseDanmaku(true)
+        assertFalse(model.player.showDanmaku)
+
+        model.player.play("1", 1)
+        runCurrent()
+        assertTrue(model.player.danmaku.isEmpty())
+        assertTrue(catalog.calls.none { it.startsWith("danmaku:") })
+    }
+
+
 }

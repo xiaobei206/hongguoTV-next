@@ -38,7 +38,9 @@ class TvApplication : Application() {
         val debug = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         DebugCenter.initialize(this)
         DebugCenter.onAppDataDebugEnabled = { SdkDiagnostics.initialize(this) }
-        if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) SdkDiagnostics.initialize(this)
+        if (DebugCenter.isEnabled(DebugCategory.APP_DATA) || DebugCenter.isEnabled(DebugCategory.PLAYBACK)) {
+            SdkDiagnostics.initialize(this)
+        }
         debugLogger = { line ->
             if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
                 DebugCenter.record(DebugCategory.APP_DATA, line)
@@ -76,14 +78,17 @@ class TvApplication : Application() {
                             line.contains("resolvePlayback", ignoreCase = true)
                         val category = if (playbackEvent) DebugCategory.PLAYBACK else DebugCategory.APP_DATA
                         if (DebugCenter.isEnabled(category)) {
-                            if (category == DebugCategory.APP_DATA) SdkDiagnostics.record(line)
+                            SdkDiagnostics.record(line)
                             DebugCenter.record(category, "SDK: $line")
                             if (debug) Log.d("HongguoTVNext-SDK", line)
                         }
                     },
                 ),
             )
-            model = AppModel(SdkCatalog(client), filesDir, cacheDir, appScope, video, streams).also {
+            model = AppModel(
+                SdkCatalog(client), filesDir, cacheDir, appScope, video, streams,
+                danmakuSupported = false,
+            ).also {
                 streams.configure(it.playbackLab.config)
                 it.artwork = covers::jpeg
             }
@@ -93,6 +98,16 @@ class TvApplication : Application() {
             DebugCenter.record(DebugCategory.APP_DATA, "SDK initialization failed: ${e.javaClass.simpleName}: ${e.message}")
             Log.e("HongguoTVNext", "SDK initialization failed", e)
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::covers.isInitialized) covers.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::covers.isInitialized) covers.clearMemory()
     }
 
     override fun onTerminate() {

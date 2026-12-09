@@ -56,8 +56,11 @@ object SdkDiagnostics {
         val isDeviceRotation = safeLine.contains("anonymous device unusable", ignoreCase = true) ||
             safeLine.contains("registering a new anonymous device", ignoreCase = true)
         val isProfileEvent = safeLine.contains("anonymous profile", ignoreCase = true) ||
-            safeLine.contains("anonymous registration", ignoreCase = true)
-        val isPlaybackEvent = safeLine.startsWith("playback ", ignoreCase = true)
+            safeLine.contains("anonymous registration", ignoreCase = true) ||
+            safeLine.startsWith("active playback profile", ignoreCase = true) ||
+            safeLine.startsWith("catalog profile:", ignoreCase = true)
+        val isPlaybackEvent = safeLine.startsWith("playback ", ignoreCase = true) ||
+            safeLine.startsWith("request transport_error", ignoreCase = true)
         if (match == null && !isDeviceRotation && !isProfileEvent && !isPlaybackEvent) return
 
         val url = match?.groupValues?.get(2)?.substringBefore('?')

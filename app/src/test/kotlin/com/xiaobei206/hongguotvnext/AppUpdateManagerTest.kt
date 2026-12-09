@@ -57,4 +57,21 @@ class AppUpdateManagerTest {
             // Expected.
         }
     }
+
+    @Test
+    fun extractsOfficialReleaseApkVersionAndComparesVersions() {
+        assertEquals(
+            "0.1.49",
+            AppUpdateManager.extractReleaseApkVersion("hongguoTV-next-v0.1.49-universal-release-signed.apk"),
+        )
+        assertEquals(
+            null,
+            AppUpdateManager.extractReleaseApkVersion("hongguoTV-next-v0.1.49-universal-test-signed.apk"),
+        )
+        assertTrue(AppUpdateManager.compareVersions("0.1.49", "0.1.48") > 0)
+        assertEquals(0, AppUpdateManager.compareVersions("0.1.48", "0.1.48"))
+        assertTrue(AppUpdateManager.compareVersions("0.1.47", "0.1.48") < 0)
+    }
+
+
 }

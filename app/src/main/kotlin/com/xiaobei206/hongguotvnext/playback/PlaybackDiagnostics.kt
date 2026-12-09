@@ -37,12 +37,12 @@ object PlaybackDiagnostics : TransferListener {
 
     fun setDebugEnabled(enabled: Boolean) {
         debugEnabled = enabled
-        if (!shouldCollect()) clearMediaData()
+        if (!shouldCollect()) clearSamplingData()
     }
 
     fun setRealtimeEnabled(enabled: Boolean) {
         realtimeEnabled = enabled
-        if (!shouldCollect()) clearMediaData()
+        if (!shouldCollect()) clearSamplingData()
     }
     private var activeTransfers = 0
     @Volatile private var bandwidthEstimateBps = 0L
@@ -59,14 +59,15 @@ object PlaybackDiagnostics : TransferListener {
     @Volatile private var bitrate = 0
     @Volatile private var droppedFrames = 0L
 
+    /** Reset current-episode metadata and sampled data when a new media item starts. */
     fun resetMedia() {
-        if (!shouldCollect()) return
-        clearMediaData()
+        videoCodec = ""; audioCodec = ""; decoderName = ""; decoderHardware = null
+        width = 0; height = 0; frameRate = 0f; bitrate = 0
+        clearSamplingData()
     }
 
-    private fun clearMediaData() {
-        videoCodec = ""; audioCodec = ""; decoderName = ""; decoderHardware = null
-        width = 0; height = 0; frameRate = 0f; bitrate = 0; droppedFrames = 0L
+    private fun clearSamplingData() {
+        droppedFrames = 0L
         bandwidthEstimateBps = 0L; bandwidthEstimateAt = 0L
         lastValidSpeedBps = 0L; lastValidSpeedAt = 0L
         synchronized(lock) { bytesByBucket.clear(); activeTransfers = 0 }
@@ -81,7 +82,6 @@ object PlaybackDiagnostics : TransferListener {
     }
 
     fun onVideoFormat(format: Format) {
-        if (!shouldCollect()) return
         videoCodec = codecLabel(format)
         width = format.width.takeIf { it > 0 } ?: 0
         height = format.height.takeIf { it > 0 } ?: 0
@@ -89,9 +89,8 @@ object PlaybackDiagnostics : TransferListener {
         bitrate = format.bitrate.takeIf { it > 0 } ?: 0
     }
 
-    fun onAudioFormat(format: Format) { if (shouldCollect()) audioCodec = codecLabel(format) }
+    fun onAudioFormat(format: Format) { audioCodec = codecLabel(format) }
     fun onDecoderInitialized(name: String) {
-        if (!shouldCollect()) return
         decoderName = name
         decoderHardware = isHardwareDecoder(name)
     }
@@ -101,7 +100,7 @@ object PlaybackDiagnostics : TransferListener {
 
     fun snapshot(): Snapshot {
         if (!shouldCollect()) {
-            return Snapshot(0L, emptySamples, 0L, false, "", "", "", null, 0, 0, 0f, 0, 0L)
+            return Snapshot(0L, emptySamples, 0L, false, videoCodec, audioCodec, decoderName, decoderHardware, width, height, frameRate, bitrate, 0L)
         }
         val now = SystemClock.elapsedRealtime()
         val bucket = now / BUCKET_MS

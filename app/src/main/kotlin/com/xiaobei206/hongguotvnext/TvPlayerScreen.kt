@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -175,6 +176,12 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
         if (hint == null) return@LaunchedEffect
         delay(800L)
         hint = null
+    }
+
+    DisposableEffect(diagnosticsVisible) {
+        PlaybackDiagnostics.setRealtimeEnabled(diagnosticsVisible)
+        if (diagnosticsVisible) diagnosticSnapshot = PlaybackDiagnostics.snapshot()
+        onDispose { PlaybackDiagnostics.setRealtimeEnabled(false) }
     }
 
     LaunchedEffect(diagnosticsVisible, menuVisible, player.number) {
@@ -492,8 +499,10 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                             label = if (diagnosticsVisible) "关闭诊断" else "播放诊断",
                             onFocused = { renewControlsTimeout() },
                             onClick = {
-                                diagnosticsVisible = !diagnosticsVisible
-                                if (diagnosticsVisible) diagnosticSnapshot = PlaybackDiagnostics.snapshot()
+                                val next = !diagnosticsVisible
+                                diagnosticsVisible = next
+                                PlaybackDiagnostics.setRealtimeEnabled(next)
+                                if (next) diagnosticSnapshot = PlaybackDiagnostics.snapshot()
                                 renewControlsTimeout()
                             }
                         )
