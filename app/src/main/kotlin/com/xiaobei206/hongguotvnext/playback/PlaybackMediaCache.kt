@@ -6,11 +6,26 @@ import android.app.ActivityManager
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.os.SystemClock
 import com.xiaobei206.hongguotvnext.model.PlaybackLabConfig
 import com.xiaobei206.hongguotvnext.model.PlaybackLabStats
 import java.util.BitSet
 import java.util.LinkedHashMap
 import java.util.concurrent.atomic.AtomicLong
+
+/** Zero-allocation count of already-set bits in [fromIndex, toIndex). */
+internal fun countSetBitsInRange(bits: BitSet, fromIndex: Int, toIndex: Int): Int {
+    if (fromIndex >= toIndex) return 0
+    var total = 0
+    var pos = bits.nextSetBit(fromIndex)
+    while (pos >= 0 && pos < toIndex) {
+        val runEnd = minOf(bits.nextClearBit(pos), toIndex)
+        total += runEnd - pos
+        if (runEnd >= toIndex) break
+        pos = bits.nextSetBit(runEnd)
+    }
+    return total
+}
 
 /** Bounded memory-only raw-media cache. Data stays at original byte offsets and is decrypted only on playback. */
 class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
@@ -19,6 +34,15 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         private const val CHUNK_BYTES = 256 * 1024
         private const val CHUNK_OVERHEAD_BYTES = CHUNK_BYTES / 8
         private const val HOT_WINDOW_BYTES = 4L * MIB
+        private const val PHYSICAL_MEM_REFRESH_MS = 1_500L
+        private const val MAX_CONTENT_LENGTH_ENTRIES = 32
+        const val PRIORITY_ACTIVE_HOT = 10
+        const val PRIORITY_PREFETCH_FIRST = 6
+        const val PRIORITY_HEADER = 3
+        const val PRIORITY_ACTIVE_COLD = 1
+
+        internal fun prefetchPriority(index: Int): Int =
+            (PRIORITY_PREFETCH_FIRST - index).coerceAtLeast(PRIORITY_HEADER + 1)
     }
 
     private data class ChunkKey(val uri: String, val index: Long)
@@ -34,9 +58,14 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val memoryLock = Any()
     private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32, 0.75f, true)
     private val activeBands = HashMap<String, Long>()
-    private val contentLengths = HashMap<String, Long>()
+    private val contentLengths = object : LinkedHashMap<String, Long>(MAX_CONTENT_LENGTH_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > MAX_CONTENT_LENGTH_ENTRIES
+    }
     private var allocatedBytes = 0L
     private var cachedBytes = 0L
+    private var lastPhysicalCheckAtMs = -1L
+    private var cachedPhysicalAvailableBytes = Long.MAX_VALUE
     @Volatile private var config = PlaybackLabConfig()
     private val hitBytes = AtomicLong()
     private val prefetchedBytes = AtomicLong()
@@ -46,7 +75,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     fun configure(next: PlaybackLabConfig) {
         config = next.normalized()
-        synchronized(memoryLock) { trimMemoryLocked(effectiveMemoryBudgetLocked()) }
+        synchronized(memoryLock) {
+            lastPhysicalCheckAtMs = -1L
+            trimMemoryLocked(effectiveMemoryBudgetLocked())
+        }
     }
 
     fun shouldPrefetchMediaBody(): Boolean = config.mediaPrefetchEnabled && config.ramModeId != "off"
@@ -103,14 +135,15 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         if (length <= 0 || position < 0) return 0
         var copied = 0
         synchronized(memoryLock) {
-            trimMemoryLocked(effectiveMemoryBudgetLocked())
+            val budget = effectiveMemoryBudgetLocked()
+            trimMemoryLocked(budget)
             var at = position
             while (copied < length) {
                 val key = ChunkKey(uri, at / CHUNK_BYTES)
-                val chunk = getOrCreateChunkLocked(key, priority) ?: break
+                val chunk = getOrCreateChunkLocked(key, priority, budget) ?: break
                 val inChunk = (at % CHUNK_BYTES).toInt()
                 val count = minOf(length - copied, CHUNK_BYTES - inChunk)
-                val previousValid = chunk.valid.get(inChunk, inChunk + count).cardinality()
+                val previousValid = countSetBitsInRange(chunk.valid, inChunk, inChunk + count)
                 System.arraycopy(source, offset + copied, chunk.bytes, inChunk, count)
                 chunk.valid.set(inChunk, inChunk + count)
                 val added = count - previousValid
@@ -124,10 +157,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         return copied
     }
 
-    private fun getOrCreateChunkLocked(key: ChunkKey, priority: Int): RamChunk? {
+    private fun getOrCreateChunkLocked(key: ChunkKey, priority: Int, budget: Long): RamChunk? {
         chunks[key]?.let { it.priority = maxOf(it.priority, priority); return it }
         val allocation = (CHUNK_BYTES + CHUNK_OVERHEAD_BYTES).toLong()
-        val budget = effectiveMemoryBudgetLocked()
         if (allocation > budget) return null
         while (allocatedBytes + allocation > budget) {
             val minimumPriority = chunks.values.minOfOrNull { it.priority } ?: return null
@@ -147,7 +179,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             for ((key, chunk) in chunks) {
                 if (key.uri != uri) continue
                 val chunkStart = key.index * CHUNK_BYTES
-                chunk.priority = if (chunkStart + CHUNK_BYTES >= position - HOT_WINDOW_BYTES) 4 else 1
+                chunk.priority = if (chunkStart + CHUNK_BYTES >= position - HOT_WINDOW_BYTES) PRIORITY_ACTIVE_HOT else PRIORITY_ACTIVE_COLD
             }
         }
     }
@@ -156,6 +188,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         synchronized(memoryLock) {
             chunks.keys.filter { it.uri == uri }.toList().forEach(::removeChunkLocked)
             activeBands.remove(uri)
+            contentLengths.remove(uri)
         }
     }
 
@@ -175,18 +208,23 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val otherHeap = (usedHeap - cacheHeap).coerceAtLeast(0L)
         val heapReserve = maxOf(64L * MIB, maxHeap / 4L)
         val heapAvailable = (maxHeap - otherHeap - heapReserve).coerceAtLeast(0L)
-        // Also respect physical RAM reported by Android, not only this process's Java heap.
-        // This matters on TVs where the home screen and system services already occupy memory.
-        val physicalAvailable = runCatching {
-            val manager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                ?: return@runCatching heapAvailable
-            val info = ActivityManager.MemoryInfo()
-            manager.getMemoryInfo(info)
-            val physicalReserve = maxOf(96L * MIB, info.totalMem / 10L)
-            (info.availMem - physicalReserve).coerceAtLeast(0L)
-        }.getOrDefault(heapAvailable)
-        return minOf(target, heapAvailable, physicalAvailable)
+        // Binder IPC to ActivityManager is throttled; heap calculations remain per-call.
+        val now = SystemClock.elapsedRealtime()
+        if (lastPhysicalCheckAtMs < 0L || now - lastPhysicalCheckAtMs >= PHYSICAL_MEM_REFRESH_MS) {
+            lastPhysicalCheckAtMs = now
+            cachedPhysicalAvailableBytes = queryPhysicalAvailableBytes(heapAvailable)
+        }
+        return minOf(target, heapAvailable, cachedPhysicalAvailableBytes)
     }
+
+    private fun queryPhysicalAvailableBytes(fallback: Long): Long = runCatching {
+        val manager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            ?: return@runCatching fallback
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        val physicalReserve = maxOf(96L * MIB, info.totalMem / 10L)
+        (info.availMem - physicalReserve).coerceAtLeast(0L)
+    }.getOrDefault(fallback)
 
     private fun trimMemoryLocked(targetAllocatedBytes: Long) {
         while (allocatedBytes > targetAllocatedBytes && chunks.isNotEmpty()) {
@@ -220,11 +258,17 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     override fun onTrimMemory(level: Int) {
         if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
         synchronized(memoryLock) {
+            lastPhysicalCheckAtMs = -1L
             val target = if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0L else allocatedBytes / 2L
             trimMemoryLocked(target)
         }
     }
 
-    override fun onLowMemory() { synchronized(memoryLock) { trimMemoryLocked(0L) } }
+    override fun onLowMemory() {
+        synchronized(memoryLock) {
+            lastPhysicalCheckAtMs = -1L
+            trimMemoryLocked(0L)
+        }
+    }
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
 }

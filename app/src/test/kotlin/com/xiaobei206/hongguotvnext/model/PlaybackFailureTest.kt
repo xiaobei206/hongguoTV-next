@@ -56,4 +56,25 @@ class PlaybackFailureTest {
         assertEquals(200, failure.httpStatus)
         assertEquals("api.example/novel/player/video_model/v1/", failure.endpoint)
     }
+
+    @Test
+    fun sdkDiagnosticsRetainsPlaybackProfileAndTransportErrorLines() {
+        SdkDiagnostics.clear()
+        try {
+            SdkDiagnostics.record("active playback profile: local_fp=abc server_fp=def")
+            SdkDiagnostics.record("request transport_error method=POST endpoint=api.example/novel/player/video_tab/v1/ duration_ms=120")
+            SdkDiagnostics.record("playback V5 attempt path=/novel/player/video_model/v1/ attempt=1/2")
+            SdkDiagnostics.record("unrelated debug noise that should be ignored")
+
+            val messages = SdkDiagnostics.snapshot().map { it.message }
+            assertEquals(3, messages.size)
+            assertTrue(messages.any { it.startsWith("active playback profile:") })
+            assertTrue(messages.any { it.startsWith("request transport_error") })
+            assertTrue(messages.any { it.startsWith("playback V5 attempt") })
+        } finally {
+            SdkDiagnostics.clear()
+        }
+    }
+
+
 }

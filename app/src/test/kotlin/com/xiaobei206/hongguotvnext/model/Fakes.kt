@@ -28,7 +28,7 @@ import java.io.File
 import java.nio.file.Files
 
 /** FakeCatalog answers from what a test gives it, without the network. */
-class FakeCatalog : Catalog {
+open class FakeCatalog : Catalog {
     val discoverPages = HashMap<String, Page<SeriesSummary>>() // by cursor
     val series = HashMap<String, Series>()
     val episodes = HashMap<String, List<Episode>>()
@@ -142,7 +142,7 @@ fun testModel(
     video: FakeVideo = FakeVideo(),
     cache: File? = null,
     dir: File = tempDir(),
-): AppModel = AppModel(catalog, File(dir, "data"), cache ?: File(dir, "cache"), scope, video) { _, _ -> "kaixinguo-stream://episode/test.mp4" }
+): AppModel = AppModel(catalog, File(dir, "data"), cache ?: File(dir, "cache"), scope, video, Streams { _, _ -> "kaixinguo-stream://episode/test.mp4" })
 
 /** A series of n episodes in the catalog, each of which the server gives. */
 fun FakeCatalog.playable(id: String, n: Int) {

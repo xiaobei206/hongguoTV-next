@@ -229,7 +229,7 @@ fun DiagnosticsScreen(
                     onCheckedChange = {
                         DebugCenter.setEnabled(DebugCategory.APP_DATA, it)
                         appDataEnabled = it
-                        if (!it) SdkDiagnostics.clear()
+                        if (!appDataEnabled && !playbackEnabled) SdkDiagnostics.clear()
                         refreshLogs()
                     },
                 )
@@ -241,6 +241,7 @@ fun DiagnosticsScreen(
                         DebugCenter.setEnabled(DebugCategory.PLAYBACK, it)
                         playbackEnabled = it
                         PlaybackDiagnostics.setDebugEnabled(it)
+                        if (!appDataEnabled && !playbackEnabled) SdkDiagnostics.clear()
                         refreshLogs()
                     },
                 )

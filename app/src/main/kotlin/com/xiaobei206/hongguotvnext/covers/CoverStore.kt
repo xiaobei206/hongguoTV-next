@@ -1,5 +1,6 @@
 package com.xiaobei206.hongguotvnext.covers
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -14,7 +15,10 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -88,7 +92,9 @@ class CoverStore(private val dir: File) {
         private const val MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
     }
 
-    private val memory = object : LruCache<String, Bitmap>(96 shl 20) {
+    private val memory = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 8L).coerceIn(16L shl 20, 64L shl 20).toInt(),
+    ) {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
@@ -130,6 +136,15 @@ class CoverStore(private val dir: File) {
         pending.forEach { it.cancel() }
     }
 
+    fun onTrimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> memory.evictAll()
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> memory.trimToSize(memory.maxSize() / 2)
+        }
+    }
+
+    fun clearMemory() = memory.evictAll()
+
     /** The cover at `raw` if memory has it: views show it at once, without a fade. */
     fun cached(raw: String): Bitmap? {
         val first = coverCandidateUrls(raw).firstOrNull() ?: return null
@@ -143,14 +158,22 @@ class CoverStore(private val dir: File) {
         val k = key(first)
         memory.get(k)?.let { return it }
 
-        val task = loading.getOrPut(k) { scope.async(io) { load(k, candidates) } }
-        val bmp = task.await()
-        loading.remove(k)
-        if (bmp != null) {
-            memory.put(k, bmp)
-            recordSuccess()
+        // This method is called on Main. Publish the Deferred before registering completion:
+        // invokeOnCompletion may run immediately for an already-completed task.
+        val task = loading[k] ?: scope.async(io) {
+            load(k, candidates)?.also { bitmap ->
+                memory.put(k, bitmap)
+                recordSuccess()
+            }
+        }.also { created ->
+            loading[k] = created
+            created.invokeOnCompletion {
+                scope.launch {
+                    if (loading[k] === created) loading.remove(k)
+                }
+            }
         }
-        return bmp
+        return task.await()
     }
 
     /** The cached JPEG, if the disk has it. Uses the same normalized key as the image loader. */
@@ -276,9 +299,9 @@ class CoverStore(private val dir: File) {
                     null
                 } else {
                     connection.inputStream.use { input ->
-                        val bytes = input.readBytes()
-                        if (bytes.size > MAX_DOWNLOAD_BYTES) {
-                            recordFailure("封面响应超过下载上限：${bytes.size} bytes")
+                        val bytes = readLimitedBytes(input, MAX_DOWNLOAD_BYTES)
+                        if (bytes == null) {
+                            recordFailure("封面下载响应超过上限")
                             null
                         } else {
                             bytes
@@ -317,4 +340,22 @@ class CoverStore(private val dir: File) {
 
     private fun safeHost(raw: String): String =
         runCatching { URI(raw).host }.getOrNull()?.take(100) ?: "unknown"
+}
+
+
+/** Reads at most [maxBytes] from an untrusted response stream; returns null when the limit is exceeded. */
+internal fun readLimitedBytes(input: InputStream, maxBytes: Int): ByteArray? {
+    require(maxBytes >= 0) { "maxBytes must be non-negative" }
+    val output = ByteArrayOutputStream(minOf(maxBytes, 16 * 1024))
+    val buffer = ByteArray(16 * 1024)
+    var total = 0
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        if (count == 0) continue
+        total += count
+        if (total > maxBytes) return null
+        output.write(buffer, 0, count)
+    }
+    return output.toByteArray()
 }

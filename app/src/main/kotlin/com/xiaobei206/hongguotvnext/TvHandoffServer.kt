@@ -11,8 +11,11 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -40,6 +43,8 @@ class TvHandoffServer(context: Context) {
         private const val LAST_HANDOFF_PHONE_HOST = "last_successful_phone_host"
         private const val LAST_HANDOFF_PHONE_AT = "last_successful_phone_at"
         private const val MAX_REQUEST_BYTES = TvHandoffProtocol.MAX_REQUEST_BYTES
+        private const val MAX_CLIENT_THREADS = 6
+        private const val MAX_CLIENT_QUEUE = 8
 
         /** Last phone whose handoff was accepted by this TV, if any. */
         fun lastHandoffPhoneHost(context: Context): String? =
@@ -57,9 +62,28 @@ class TvHandoffServer(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val nsd = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
-    private val executor = Executors.newCachedThreadPool { task ->
-        Thread(task, "hongguotv-handoff").apply { isDaemon = true }
+
+    /** Serializes all NSD state transitions and listener callbacks. */
+    private val nsdExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "hongguotv-handoff-nsd").apply { isDaemon = true }
     }
+
+    /** Dedicated thread for blocking ServerSocket.accept(). */
+    private val acceptExecutor = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "hongguotv-handoff-accept").apply { isDaemon = true }
+    }
+
+    /** Bounded worker pool for incoming LAN handoff sockets. */
+    private val clientExecutor = ThreadPoolExecutor(
+        MAX_CLIENT_THREADS,
+        MAX_CLIENT_THREADS,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(MAX_CLIENT_QUEUE),
+        { task -> Thread(task, "hongguotv-handoff-client").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy(),
+    )
+
     private val started = AtomicBoolean(false)
 
     val deviceId: String = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
@@ -83,29 +107,47 @@ class TvHandoffServer(context: Context) {
     var listener: ((TvHandoffRequest, (TvHandoffReply) -> Unit) -> Unit)? = null
 
     @Volatile private var foreground = false
-    @Volatile private var available = false
     @Volatile private var serverSocket: ServerSocket? = null
-    @Volatile private var serverPort = 0
-    @Volatile private var registrationListener: NsdManager.RegistrationListener? = null
-    @Volatile private var registrationInProgress = false
-    @Volatile private var unregistering = false
+
+    // Accessed exclusively on nsdExecutor.
+    private var available = false
+    private var serverPort = 0
+    private var registrationListener: NsdManager.RegistrationListener? = null
+    private var registrationInProgress = false
+    private var unregistering = false
+    private var reregisterNeeded = false
+    private var stopping = false
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
-        executor.execute {
+        acceptExecutor.execute {
             try {
                 val server = ServerSocket()
                 server.reuseAddress = true
                 server.bind(InetSocketAddress(0))
                 serverSocket = server
-                serverPort = server.localPort
-                if (available) registerService()
+                val boundPort = server.localPort
+                runOnNsdThread {
+                    serverPort = boundPort
+                    if (available) registerServiceLocked()
+                }
                 while (!server.isClosed) {
                     val client = server.accept()
-                    executor.execute { handleClient(client) }
+                    try {
+                        clientExecutor.execute { handleClient(client) }
+                    } catch (rejected: RejectedExecutionException) {
+                        Log.w(TAG, "Too many concurrent handoff connections; rejecting socket")
+                        runCatching {
+                            writeReply(client, TvHandoffReply("", false, "电视当前接力请求过多，请稍后重试", deviceId))
+                        }
+                        runCatching { client.close() }
+                    }
                 }
             } catch (e: Exception) {
-                if (started.get()) Log.e(TAG, "TCP receiver stopped", e)
+                val wasRunning = started.getAndSet(false)
+                runCatching { serverSocket?.close() }
+                serverSocket = null
+                if (wasRunning) Log.e(TAG, "TCP receiver stopped", e)
             }
         }
     }
@@ -125,9 +167,14 @@ class TvHandoffServer(context: Context) {
 
     private fun updateAvailability() {
         val shouldAdvertise = foreground && enabled
-        available = shouldAdvertise
-        executor.execute {
-            if (shouldAdvertise) registerService() else unregisterService()
+        runOnNsdThread {
+            available = shouldAdvertise
+            if (shouldAdvertise) {
+                registerServiceLocked()
+            } else {
+                reregisterNeeded = false
+                unregisterServiceLocked()
+            }
         }
     }
 
@@ -136,10 +183,12 @@ class TvHandoffServer(context: Context) {
         if (clean.isBlank()) return false
         displayName = clean
         prefs.edit().putString("display_name", clean).apply()
-        executor.execute {
-            if (available) {
-                if (registrationListener == null && !registrationInProgress && !unregistering) registerService()
-                else unregisterService()
+        runOnNsdThread {
+            if (!available) return@runOnNsdThread
+            when {
+                registrationInProgress -> reregisterNeeded = true
+                registrationListener != null && !unregistering -> unregisterServiceLocked()
+                registrationListener == null && !unregistering -> registerServiceLocked()
             }
         }
         return true
@@ -147,17 +196,31 @@ class TvHandoffServer(context: Context) {
 
     fun stop() {
         foreground = false
-        available = false
-        unregisterService()
+        started.set(false)
+        runOnNsdThread {
+            stopping = true
+            available = false
+            reregisterNeeded = false
+            unregisterServiceLocked()
+            if (registrationListener == null && !registrationInProgress && !unregistering) {
+                nsdExecutor.shutdown()
+            }
+        }
         runCatching { serverSocket?.close() }
         serverSocket = null
-        started.set(false)
-        executor.shutdownNow()
+        acceptExecutor.shutdownNow()
+        clientExecutor.shutdownNow()
     }
 
-    private fun registerService() {
+    private fun runOnNsdThread(action: () -> Unit) {
+        if (nsdExecutor.isShutdown) return
+        runCatching { nsdExecutor.execute(action) }
+    }
+
+    private fun registerServiceLocked() {
         if (!available || serverPort <= 0 || registrationListener != null || registrationInProgress || unregistering) return
         registrationInProgress = true
+        val currentName = displayName
         val manufacturer = Build.MANUFACTURER.orEmpty().take(64)
         val model = Build.MODEL.orEmpty().take(64)
         val service = NsdServiceInfo().apply {
@@ -165,7 +228,7 @@ class TvHandoffServer(context: Context) {
             serviceType = SERVICE_TYPE
             port = serverPort
             setAttribute("deviceid", deviceId)
-            setAttribute("label", displayName)
+            setAttribute("label", currentName)
             setAttribute("manufacturer", manufacturer)
             setAttribute("model", model)
             setAttribute("code", shortCode)
@@ -174,28 +237,53 @@ class TvHandoffServer(context: Context) {
         }
         val registration = object : NsdManager.RegistrationListener {
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                registrationListener = null
-                registrationInProgress = false
+                runOnNsdThread {
+                    if (registrationListener === this) {
+                        registrationListener = null
+                        registrationInProgress = false
+                        unregistering = false
+                        reregisterNeeded = false
+                        if (stopping) nsdExecutor.shutdown()
+                    }
+                }
                 Log.w(TAG, "NSD registration failed: $errorCode")
             }
 
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                registrationInProgress = false
-                Log.i(TAG, "Advertising ${serviceInfo.serviceName} as $displayName")
+                Log.i(TAG, "Advertising ${serviceInfo.serviceName} as $currentName")
+                runOnNsdThread {
+                    if (registrationListener !== this) return@runOnNsdThread
+                    registrationInProgress = false
+                    if (!available || reregisterNeeded) {
+                        reregisterNeeded = false
+                        unregisterServiceLocked()
+                    }
+                }
             }
 
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
-                registrationListener = null
-                registrationInProgress = false
-                unregistering = false
-                if (available) registerService()
+                runOnNsdThread {
+                    if (registrationListener === this || registrationListener == null) {
+                        registrationListener = null
+                        registrationInProgress = false
+                        unregistering = false
+                        reregisterNeeded = false
+                        if (available) registerServiceLocked() else if (stopping) nsdExecutor.shutdown()
+                    }
+                }
             }
 
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                 Log.w(TAG, "NSD unregistration failed: $errorCode")
-                registrationListener = null
-                registrationInProgress = false
-                unregistering = false
+                runOnNsdThread {
+                    if (registrationListener === this || registrationListener == null) {
+                        registrationListener = null
+                        registrationInProgress = false
+                        unregistering = false
+                        reregisterNeeded = false
+                        if (stopping) nsdExecutor.shutdown()
+                    }
+                }
             }
         }
         registrationListener = registration
@@ -203,18 +291,23 @@ class TvHandoffServer(context: Context) {
             nsd.registerService(service, NsdManager.PROTOCOL_DNS_SD, registration)
         } catch (e: Exception) {
             registrationListener = null
+            registrationInProgress = false
+            if (stopping) nsdExecutor.shutdown()
             Log.w(TAG, "Unable to register NSD service", e)
         }
     }
 
-    private fun unregisterService() {
+    private fun unregisterServiceLocked() {
         val current = registrationListener ?: return
-        registrationListener = null
+        // If registration is still in flight, onServiceRegistered will immediately unregister once available == false.
+        if (registrationInProgress || unregistering) return
         unregistering = true
         runCatching { nsd.unregisterService(current) }
             .onFailure {
+                registrationListener = null
                 unregistering = false
                 Log.w(TAG, "Unable to unregister NSD service", it)
+                if (stopping) nsdExecutor.shutdown()
             }
     }
 
@@ -304,7 +397,6 @@ class TvHandoffServer(context: Context) {
             .also { prefs.edit().putString("display_name", it).apply() }
     }
 }
-
 
 /**
  * Protocol codec split from Android sockets/NSD so the existing phone-to-TV

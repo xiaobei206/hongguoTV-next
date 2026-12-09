@@ -344,6 +344,10 @@ internal object AppUpdateManager {
         }
     }
 
+    internal fun extractReleaseApkVersion(fileName: String): String? =
+        Regex("""^hongguoTV-next-v(\d+(?:\.\d+){1,3})-universal-release-signed\.apk$""")
+            .matchEntire(fileName)?.groupValues?.get(1)
+
     fun loadVerifiedUpdateApk(context: Context): File? {
         val preferences = context.getSharedPreferences(INSTALL_PREFS, Context.MODE_PRIVATE)
         val path = preferences.getString(KEY_VERIFIED_APK_PATH, null) ?: return null
@@ -356,6 +360,16 @@ internal object AppUpdateManager {
             candidate.name.endsWith("-universal-release-signed.apk")
         if (!validLocation || candidate == null || !candidate.isFile || candidate.length() <= 0L) {
             preferences.edit().remove(KEY_VERIFIED_APK_PATH).remove(KEY_VERIFIED_APK_SHA256).apply()
+            return null
+        }
+        val apkVersion = extractReleaseApkVersion(candidate.name)
+        if (apkVersion == null || compareVersions(apkVersion, BuildConfig.VERSION_NAME) <= 0) {
+            candidate.delete()
+            preferences.edit()
+                .remove(KEY_VERIFIED_APK_PATH)
+                .remove(KEY_VERIFIED_APK_SHA256)
+                .putBoolean(KEY_FALLBACK_REQUIRED, false)
+                .apply()
             return null
         }
         val actualHash = runCatching { sha256(candidate) }.getOrNull()
@@ -817,7 +831,7 @@ internal object AppUpdateManager {
         return hash
     }
 
-    private fun compareVersions(left: String, right: String): Int {
+    internal fun compareVersions(left: String, right: String): Int {
         val leftParts = left.split(".").map { it.toIntOrNull() ?: 0 }
         val rightParts = right.split(".").map { it.toIntOrNull() ?: 0 }
         for (index in 0 until maxOf(leftParts.size, rightParts.size)) {
