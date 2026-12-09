@@ -3,6 +3,8 @@ package com.xiaobei206.hongguotvnext
 import java.net.URL
 import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class AppUpdateManagerTest {
@@ -33,6 +35,18 @@ class AppUpdateManagerTest {
 
     @Test fun rejectsNonHttpsRedirect() {
         assertInvalid("http://github.com/xiaobei206/hongguoTV-next/releases/tag/v0.1.45")
+    }
+
+    @Test fun api23AloneGetsLegacyFileUriFallback() {
+        assertTrue(AppUpdateManager.shouldUseLegacyFileUriFallback(23))
+        assertFalse(AppUpdateManager.shouldUseLegacyFileUriFallback(24))
+        assertFalse(AppUpdateManager.shouldUseLegacyFileUriFallback(30))
+    }
+
+    @Test fun exportTargetUsesVersionAppropriateStorage() {
+        assertEquals("permission-gated-download-then-saf", AppUpdateManager.exportDestinationForSdk(23))
+        assertEquals("permission-gated-download-then-saf", AppUpdateManager.exportDestinationForSdk(28))
+        assertEquals("media-store-downloads", AppUpdateManager.exportDestinationForSdk(29))
     }
 
     private fun assertInvalid(value: String) {

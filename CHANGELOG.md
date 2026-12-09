@@ -1,3 +1,12 @@
+## [0.1.48] - 2026-12-09 · Android TV 多级 APK 安装兼容
+
+- 安装入口升级为多级降级：ACTION_VIEW + content://、ACTION_INSTALL_PACKAGE + content://；仅 API 23 及以下在两级 content 入口失败后，复制到 externalCacheDir 并尝试 ACTION_VIEW / ACTION_INSTALL_PACKAGE + file://。
+- 隐式入口均失败后尝试 PackageInstaller.Session；通过显式 BroadcastReceiver 处理 STATUS_PENDING_USER_ACTION、STATUS_SUCCESS 与失败状态，Android 12+ 使用 FLAG_MUTABLE PendingIntent，60 秒无回调触发人工导出兜底。
+- Android 10+ 使用 MediaStore 导出到公共 Download；Android 6–9 请求传统存储写入权限后写入 Download，未授权或失败时使用 SAF 文件选择器；选择器不可用时复制到 externalCacheDir。所有导出复制再次校验长度与 SHA-256。
+- Manifest 增加 ACTION_VIEW / ACTION_INSTALL_PACKAGE 的 APK queries、API 28 以下 WRITE_EXTERNAL_STORAGE 权限和安装会话回调 Receiver。逐级记录设备环境、协议、异常、耗时、会话状态和导出结果；设置页显示失败摘要与导出位置。
+- 不按厂商品牌硬编码，不写系统属性或厂商私有目录；保留 GitHub HTTPS/重定向白名单、APK SHA-256、原正式签名证书及本地用户数据。
+- 版本升至 `0.1.48` / `versionCode 49`。CI 需完成 SDK、App 单测、Lint、ABI/JNI、签名与 SHA-256 验证；TCL/东芝真实固件仍需实机验收。
+
 ## [0.1.47] - 2026-12-09 · MiniReel 空响应自动身份恢复与开心果对齐
 
 - 对齐开心果 Android 的播放身份恢复规则：播放接口返回空 HTTP 2xx 响应或业务码 `110001` 时，刷新独立 MiniReel 匿名播放身份，并在当前播放路线重试一次；若仍失败，继续按现有有限路线顺序回退。

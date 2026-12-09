@@ -1,3 +1,14 @@
+## [0.1.48] - 2026-12-09 · Android TV 多级 APK 安装兼容
+
+## [0.1.48] - 2026-12-09 · Android TV 多级 APK 安装兼容
+
+- 安装入口升级为多级降级：ACTION_VIEW + content://、ACTION_INSTALL_PACKAGE + content://；仅 API 23 及以下在两级 content 入口失败后，复制到 externalCacheDir 并尝试 ACTION_VIEW / ACTION_INSTALL_PACKAGE + file://。
+- 隐式入口均失败后尝试 PackageInstaller.Session；通过显式 BroadcastReceiver 处理 STATUS_PENDING_USER_ACTION、STATUS_SUCCESS 与失败状态，Android 12+ 使用 FLAG_MUTABLE PendingIntent，60 秒无回调触发人工导出兜底。
+- Android 10+ 使用 MediaStore 导出到公共 Download；Android 6–9 请求传统存储写入权限后写入 Download，未授权或失败时使用 SAF 文件选择器；选择器不可用时复制到 externalCacheDir。所有导出复制再次校验长度与 SHA-256。
+- Manifest 增加 ACTION_VIEW / ACTION_INSTALL_PACKAGE 的 APK queries、API 28 以下 WRITE_EXTERNAL_STORAGE 权限和安装会话回调 Receiver。逐级记录设备环境、协议、异常、耗时、会话状态和导出结果；设置页显示失败摘要与导出位置。
+- 不按厂商品牌硬编码，不写系统属性或厂商私有目录；保留 GitHub HTTPS/重定向白名单、APK SHA-256、原正式签名证书及本地用户数据。
+- 版本升至 `0.1.48` / `versionCode 49`。CI 需完成 SDK、App 单测、Lint、ABI/JNI、签名与 SHA-256 验证；TCL/东芝真实固件仍需实机验收。
+
 ## [0.1.47] - 2026-12-09 · MiniReel 空响应自动身份恢复与开心果对齐
 
 - 对齐开心果 Android 的播放身份恢复规则：播放接口返回空 HTTP 2xx 响应或业务码 `110001` 时，刷新独立 MiniReel 匿名播放身份，并在当前播放路线重试一次；若仍失败，继续按现有有限路线顺序回退。
@@ -24,7 +35,7 @@
 
 # 红果 TV Next
 
-> 当前开发版本：**v0.1.47**。播放接口遇到空 HTTP 2xx 响应或业务码 110001 时，自动刷新独立 MiniReel 播放身份并在当前路线重试；共享片库身份仍保持隔离。保留设置页手动检查 GitHub 正式更新、SHA-256 校验下载与系统安装器确认（无后台自动更新）、按需 DEBUG 诊断中心、遥控器焦点导航及 Android 6 / API 23 兼容。
+> 当前开发版本：**v0.1.48**。设置页新增 Android TV 多级 APK 安装兼容：标准 content:// 安装入口、Android 6 专用 file:// 兜底、PackageInstaller.Session、公共 Download / SAF 导出及逐级诊断；GitHub 下载与 SHA-256 校验流程保持不变。
 
 独立的新一代 Android TV 客户端。更新器优先使用 Android 平台 CA；只有平台无法验证证书链时才尝试经过 SHA-256 指纹固定的 ISRG Root X1，并保留 HTTPS 主机名验证、重定向白名单及 APK SHA-256 校验。正式签名继续使用原证书，JKS 仅在 Actions runner 临时存在。所有新版开发仅写入本仓库；旧版 [hongguoTV](https://github.com/xiaobei206/hongguoTV) 保持只读，手机/平板项目 [kaixinguo-android](https://github.com/xiaobei206/kaixinguo-android) 是核心架构参考。
 
@@ -89,7 +100,7 @@
 
 ## 当前验证状态
 
-当前开发版本为 v0.1.47；正式构建与发布状态以最新 GitHub Actions 和 Release 为准。系统启动页使用从原始 tv_icon_launcher.webp 生成的 tv_splash_icon.png：保留原图完整画布与果子位置，只将边缘连通的近黑色背景变透明，不缩放、不裁边、不重画。原始应用启动器图标和主页 LOGO 不变。Gradle 会在 preBuild 前生成该资源；需要 Python 3 和 Pillow（安装命令：python3 -m pip install Pillow）。启动效果仍需在目标模拟器/电视确认。
+当前开发版本为 v0.1.48；正式构建与发布状态以最新 GitHub Actions 和 Release 为准。系统启动页使用从原始 tv_icon_launcher.webp 生成的 tv_splash_icon.png：保留原图完整画布与果子位置，只将边缘连通的近黑色背景变透明，不缩放、不裁边、不重画。原始应用启动器图标和主页 LOGO 不变。Gradle 会在 preBuild 前生成该资源；需要 Python 3 和 Pillow（安装命令：python3 -m pip install Pillow）。启动效果仍需在目标模拟器/电视确认。
 
 v0.1.3 的播放空响应修复已通过 Android CI 并正式发布；SDK 空响应回退的目标电视实播仍需在设备上验证。不能把 CI 构建成功等同于特定电视的硬件解码或播放成功。
 

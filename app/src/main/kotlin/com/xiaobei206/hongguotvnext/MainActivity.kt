@@ -1,14 +1,21 @@
 package com.xiaobei206.hongguotvnext
 
 import android.content.ClipData
+import android.content.BroadcastReceiver
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -93,6 +100,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.ImeAction
@@ -1597,10 +1605,174 @@ private fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var updateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
-    var downloadedUpdate by remember { mutableStateOf<File?>(null) }
+    var downloadedUpdate by remember(context) {
+        mutableStateOf(AppUpdateManager.loadVerifiedUpdateApk(context))
+    }
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
     var updateStatus by remember { mutableStateOf("尚未检查更新") }
+    var installerFallbackRequired by remember { mutableStateOf(AppUpdateManager.isFallbackRequired(context)) }
+    var exportedInstallLocation by remember { mutableStateOf<String?>(null) }
+
+    val documentExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(AppUpdateManager.APK_MIME_TYPE),
+    ) { destination ->
+        val file = downloadedUpdate
+        if (destination == null) {
+            updateStatus = "已取消导出；原始校验通过的 APK 仍保留在应用内"
+        } else if (file != null) {
+            updateBusy = true
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        AppUpdateManager.copyToDocumentUri(context, file, destination)
+                    }
+                }
+                result.onSuccess { location ->
+                    exportedInstallLocation = location
+                    installerFallbackRequired = true
+                    updateStatus = "安装包已导出到系统文件选择器指定的位置；可通过电视卫士、可信文件管理器或局域网 ADB 覆盖安装"
+                }.onFailure { error ->
+                    val fallback = runCatching {
+                        withContext(Dispatchers.IO) {
+                            AppUpdateManager.copyToExternalCache(context, file)
+                        }
+                    }
+                    fallback.onSuccess { location ->
+                        exportedInstallLocation = location
+                        installerFallbackRequired = true
+                        updateStatus = "系统文件选择器写入失败（${error.javaClass.simpleName}）；安装包已复制到备用目录：$location"
+                    }.onFailure { fallbackError ->
+                        updateStatus = "导出失败：${error.message ?: error.javaClass.simpleName}；备用目录也失败：${fallbackError.message ?: fallbackError.javaClass.simpleName}"
+                    }
+                }
+                updateBusy = false
+            }
+        }
+    }
+
+    val installStatusReceiver = remember {
+        object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != AppUpdateManager.ACTION_INSTALL_UI_STATUS) return
+                updateStatus = intent.getStringExtra(AppUpdateManager.EXTRA_INSTALL_STATUS_MESSAGE)
+                    ?: "系统安装状态已更新"
+                installerFallbackRequired = intent.getBooleanExtra(
+                    AppUpdateManager.EXTRA_INSTALL_FALLBACK_REQUIRED,
+                    false,
+                )
+            }
+        }
+    }
+    DisposableEffect(context, installStatusReceiver) {
+        ContextCompat.registerReceiver(
+            context,
+            installStatusReceiver,
+            IntentFilter(AppUpdateManager.ACTION_INSTALL_UI_STATUS),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        onDispose {
+            runCatching { context.unregisterReceiver(installStatusReceiver) }
+        }
+    }
+
+    fun exportToExternalCache(file: File, originalError: Throwable?) {
+        if (updateBusy) return
+        updateBusy = true
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { AppUpdateManager.copyToExternalCache(context, file) }
+            }
+            result.onSuccess { location ->
+                exportedInstallLocation = location
+                installerFallbackRequired = true
+                updateStatus = "未找到可用的系统文件选择器${originalError?.let { "（${it.javaClass.simpleName}）" } ?: ""}；安装包已复制到备用目录：$location"
+            }.onFailure { error ->
+                updateStatus = "安装包导出失败：${error.message ?: error.javaClass.simpleName}"
+            }
+            updateBusy = false
+        }
+    }
+
+    fun launchDocumentExport(file: File) {
+        try {
+            documentExportLauncher.launch(file.name)
+        } catch (error: Exception) {
+            exportToExternalCache(file, error)
+        }
+    }
+
+    fun exportToLegacyDownloads(file: File) {
+        if (updateBusy) return
+        updateBusy = true
+        updateStatus = "正在导出已校验 APK 到公共 Download…"
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { AppUpdateManager.exportToLegacyDownloads(context, file) }
+            }
+            result.onSuccess { location ->
+                exportedInstallLocation = location
+                installerFallbackRequired = true
+                updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
+            }.onFailure { error ->
+                updateBusy = false
+                updateStatus = "公共 Download 写入失败（${error.javaClass.simpleName}），改用系统文件选择器…"
+                launchDocumentExport(file)
+            }
+            updateBusy = false
+        }
+    }
+
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val file = downloadedUpdate
+        if (file == null) {
+            updateStatus = "更新安装包已不可用，请重新下载"
+        } else if (granted) {
+            exportToLegacyDownloads(file)
+        } else {
+            updateStatus = "未授予公共存储权限，改用系统文件选择器…"
+            launchDocumentExport(file)
+        }
+    }
+
+    fun exportDownloadedUpdate() {
+        val file = downloadedUpdate ?: return
+        if (updateBusy) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            updateBusy = true
+            updateStatus = "正在将已校验 APK 导出到公共 Download…"
+            scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) { AppUpdateManager.exportToDownloads(context, file) }
+                }
+                result.onSuccess { location ->
+                    exportedInstallLocation = location
+                    installerFallbackRequired = true
+                    updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
+                    updateBusy = false
+                }.onFailure { error ->
+                    updateBusy = false
+                    updateStatus = "公共 Download 导出失败（${error.javaClass.simpleName}），正在改用系统文件选择器…"
+                    launchDocumentExport(file)
+                }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                legacyStoragePermissionLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            } catch (error: Exception) {
+                launchDocumentExport(file)
+            }
+        } else {
+            exportToLegacyDownloads(file)
+        }
+    }
 
     fun checkForUpdates() {
         if (updateBusy) return
@@ -1614,12 +1786,17 @@ private fun SettingsScreen(
             }
             result.onSuccess { info ->
                 updateInfo = info.takeIf { it.updateAvailable }
-                downloadedUpdate = null
-                updateProgress = 0
-                updateStatus = if (info.updateAvailable) {
-                    "发现新版本 v${info.version}；查看下方更新操作"
-                } else {
-                    "当前已是最新正式版 v${BuildConfig.VERSION_NAME}"
+                val retainedApk = downloadedUpdate ?: AppUpdateManager.loadVerifiedUpdateApk(context)
+                downloadedUpdate = retainedApk?.takeIf {
+                    info.updateAvailable && it.name == "hongguoTV-next-v${info.version}-universal-release-signed.apk"
+                }
+                installerFallbackRequired = downloadedUpdate != null && AppUpdateManager.isFallbackRequired(context)
+                exportedInstallLocation = null
+                updateProgress = if (downloadedUpdate != null) 100 else 0
+                updateStatus = when {
+                    !info.updateAvailable -> "当前已是最新正式版 v${BuildConfig.VERSION_NAME}"
+                    downloadedUpdate != null -> "发现新版本 v${info.version}；之前已下载的安装包已复核 SHA-256，可直接安装或导出"
+                    else -> "发现新版本 v${info.version}；查看下方更新操作"
                 }
             }.onFailure { error ->
                 updateInfo = null
@@ -1648,8 +1825,10 @@ private fun SettingsScreen(
             }
             result.onSuccess { file ->
                 downloadedUpdate = file
+                installerFallbackRequired = AppUpdateManager.isFallbackRequired(context)
+                exportedInstallLocation = null
                 updateProgress = 100
-                updateStatus = "下载完成，SHA-256 校验通过；点击下方打开系统安装器"
+                updateStatus = "下载完成，SHA-256 校验通过；将按系统兼容顺序启动安装器"
             }.onFailure { error ->
                 updateStatus = "下载失败：${error.message ?: error.javaClass.simpleName}"
             }
@@ -1659,15 +1838,33 @@ private fun SettingsScreen(
 
     fun installDownloadedUpdate() {
         val file = downloadedUpdate ?: return
-        val result = runCatching { AppUpdateManager.startInstaller(context, file) }
-        result.onSuccess { launchResult ->
-            updateStatus = when (launchResult) {
-                UpdateInstallResult.INSTALLER_OPENED -> "已打开 Android 系统安装器，请核对应用并确认安装"
-                UpdateInstallResult.INSTALL_PERMISSION_SETTINGS_OPENED ->
-                    "已打开本应用的未知来源安装授权；允许后返回设置，再点击安装更新"
+        if (updateBusy) return
+        updateBusy = true
+        updateStatus = "正在准备系统安装入口…"
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    AppUpdateManager.startInstaller(context.applicationContext, file)
+                }
             }
-        }.onFailure { error ->
-            updateStatus = "无法启动系统安装器：${error.message ?: error.javaClass.simpleName}"
+            result.onSuccess { launchResult ->
+                updateStatus = when (launchResult) {
+                    UpdateInstallResult.INSTALLER_OPENED ->
+                        "已提交系统安装界面；请在电视上核对应用并确认安装"
+                    UpdateInstallResult.INSTALL_PERMISSION_SETTINGS_OPENED ->
+                        "已打开本应用的未知来源安装授权；允许后返回设置，再点击安装更新"
+                    UpdateInstallResult.SESSION_SUBMITTED ->
+                        "已提交 PackageInstaller 安装会话，等待系统确认或状态回调；若 60 秒内没有回调，将提供导出安装包"
+                    UpdateInstallResult.FALLBACK_REQUIRED -> {
+                        installerFallbackRequired = true
+                        "系统安装入口均未成功；已保留 SHA-256 校验通过的 APK，请使用下方导出功能"
+                    }
+                }
+            }.onFailure { error ->
+                installerFallbackRequired = true
+                updateStatus = "无法启动系统安装器：${error.message ?: error.javaClass.simpleName}；已保留可导出的校验通过 APK"
+            }
+            updateBusy = false
         }
     }
 
@@ -1723,7 +1920,7 @@ private fun SettingsScreen(
             val localApk = downloadedUpdate
             SettingsActionRow(
                 title = when {
-                    updateBusy -> "正在下载 v${info.version} · $updateProgress%"
+                    updateBusy -> "正在处理 v${info.version} · $updateProgress%"
                     localApk != null -> "安装更新 v${info.version}"
                     else -> "下载更新 v${info.version}"
                 },
@@ -1740,6 +1937,33 @@ private fun SettingsScreen(
                     }
                 }
             )
+            if (localApk != null && installerFallbackRequired) {
+                SettingsActionRow(
+                    title = if (exportedInstallLocation == null) "导出已校验安装包" else "重新导出安装包",
+                    description = when {
+                        updateBusy -> updateStatus
+                        exportedInstallLocation != null -> "上次导出位置：$exportedInstallLocation"
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "优先保存至公共 Download；失败后使用系统文件选择器"
+                        else -> "通过系统文件选择器选择公共存储位置；文件选择器不可用时保存到外部缓存",
+                    },
+                    onClick = {
+                        if (!updateBusy) exportDownloadedUpdate()
+                    }
+                )
+                if (exportedInstallLocation != null) {
+                    Text(
+                        "安装包位置：$exportedInstallLocation\n若电视自带文件管理器隐藏 .apk 文件，可尝试电视卫士/安装包管理、可信第三方文件管理器，或使用同一局域网电脑执行 adb install -r 覆盖安装。不要先卸载旧版本。",
+                        color = TvMuted,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                    )
+                }
+                Text(
+                    "逐级安装失败原因可在「诊断中心」开启「更新与安装」DEBUG 后查看。",
+                    color = TvMuted,
+                    fontSize = 12.sp,
+                )
+            }
             if (info.releaseNotes.isNotBlank()) {
                 Text(
                     info.releaseNotes.take(320),
