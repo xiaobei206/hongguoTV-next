@@ -30,6 +30,18 @@ object DebugCenter {
     private const val MAX_EVENT_CHARS = 1_200
     private const val MAX_QUEUE = 256
 
+    private val queryRegex = Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+")
+    private val identityRegex = Regex("(?i)(device[_ -]?id|profile[_ -]?id|anonymous[_ -]?(?:id|device)|identity)(\\s*[:=]\\s*)[^\\s,;]+")
+    private val uuidRegex = Regex("\\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\b")
+    private val secretRegex = Regex("(?i)(authorization|cookie|token|password|secret|signature|sign)(\\s*[:=]\\s*)[^\\s,;]+")
+    private val bearerRegex = Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*")
+
+    data class LogOverview(
+        val lines: List<String>,
+        val counts: Map<DebugCategory, Int>,
+        val storageBytes: Long,
+    )
+
     private val lock = Any()
     @Volatile private var appContext: Context? = null
     @Volatile private var appDataEnabled = false
@@ -47,7 +59,7 @@ object DebugCenter {
             RejectedExecutionHandler { task, executor ->
                 if (!executor.isShutdown) {
                     executor.queue.poll()
-                    executor.execute(task)
+                    executor.queue.offer(task)
                 }
             },
         )
@@ -128,6 +140,35 @@ object DebugCenter {
             }
         }
         return result.sortedBy { it.first }.map { it.second }
+    }
+
+    fun readOverview(): LogOverview {
+        flushPendingWrites()
+        val root = logDirectory() ?: return LogOverview(emptyList(), emptyMap(), 0L)
+        val merged = mutableListOf<Pair<String, String>>()
+        val counts = LinkedHashMap<DebugCategory, Int>()
+        var bytes = 0L
+        synchronized(lock) {
+            for (category in DebugCategory.values()) {
+                var count = 0
+                val files = listOf(
+                    File(root, category.logFileName + ".1"),
+                    File(root, category.logFileName),
+                )
+                for (file in files) {
+                    if (!file.isFile) continue
+                    bytes += file.length()
+                    runCatching {
+                        file.readLines(StandardCharsets.UTF_8).forEach { line ->
+                            count++
+                            merged += line.substringBefore(" [", "") to line
+                        }
+                    }
+                }
+                counts[category] = count
+            }
+        }
+        return LogOverview(merged.sortedBy { it.first }.map { it.second }, counts, bytes)
     }
 
     fun logCounts(): Map<DebugCategory, Int> =
@@ -243,14 +284,11 @@ object DebugCenter {
 
     private fun sanitize(input: String): String {
         var value = input.replace('\r', ' ').replace('\n', ' ').trim()
-        value = Regex("(?i)(https?://[^\\s?]+)\\?[^\\s]+").replace(value, "$1?<query-redacted>")
-        value = Regex("(?i)(device[_ -]?id|profile[_ -]?id|anonymous[_ -]?(?:id|device)|identity)(\\s*[:=]\\s*)[^\\s,;]+")
-            .replace(value, "$1$2<redacted>")
-        value = Regex("\\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\b")
-            .replace(value, "<id-redacted>")
-        value = Regex("(?i)(authorization|cookie|token|password|secret|signature|sign)(\\s*[:=]\\s*)[^\\s,;]+")
-            .replace(value, "$1$2<redacted>")
-        value = Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*").replace(value, "$1<redacted>")
+        value = queryRegex.replace(value, "$1?<query-redacted>")
+        value = identityRegex.replace(value, "$1$2<redacted>")
+        value = uuidRegex.replace(value, "<id-redacted>")
+        value = secretRegex.replace(value, "$1$2<redacted>")
+        value = bearerRegex.replace(value, "$1<redacted>")
         return value
     }
 }

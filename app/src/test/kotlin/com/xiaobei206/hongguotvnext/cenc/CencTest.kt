@@ -186,6 +186,25 @@ class CencTest {
             assertArrayEquals("round $round: pieces differ from the whole", whole, pieces)
         }
     }
+
+    @Test
+    fun rejectsOversizedMoovBox() {
+        val oversized = MAX_MOOV_BYTES + 16L
+        val fakeHeader = ByteArray(16)
+        // size == 1 (64-bit extended size), type == "moov"
+        fakeHeader[3] = 1
+        "moov".toByteArray(Charsets.US_ASCII).copyInto(fakeHeader, 4)
+        for (i in 0 until 8) {
+            fakeHeader[8 + i] = (oversized ushr (56 - 8 * i)).toByte()
+        }
+        assertThrows(CencException::class.java) {
+            findMoov(oversized, Fetch { off, n ->
+                if (off == 0L) fakeHeader.copyOf(minOf(n.toInt(), fakeHeader.size))
+                else throw AssertionError("Must reject oversized moov before reading full payload")
+            })
+        }
+    }
+
 }
 
 // MARK: - Helpers

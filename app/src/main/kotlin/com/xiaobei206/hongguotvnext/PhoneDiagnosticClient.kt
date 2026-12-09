@@ -45,6 +45,7 @@ private data class PhoneDiscoveryResult(
     val startFailure: String?,
     val elapsedMs: Long,
     val preferredMatched: Boolean,
+    val stoppedEarly: Boolean = false,
 )
 
 object PhoneDiagnosticClient {
@@ -55,6 +56,9 @@ object PhoneDiagnosticClient {
     private const val BROWSE_WINDOW_MS = 6_500L
     private const val START_CALLBACK_TIMEOUT_MS = 2_000L
     private const val RESOLVE_GRACE_MS = 1_800L
+
+    /** NSD discovery/resolve is a single shared lane on Android 6–11. */
+    private val discoveryLock = Any()
 
     suspend fun sendToPreferredThenFallback(
         context: Context,
@@ -68,13 +72,61 @@ object PhoneDiagnosticClient {
         val overallStarted = SystemClock.elapsedRealtime()
         val preferredHost = TvHandoffServer.lastHandoffPhoneHost(context)
         record(logger, "send start report_bytes=$reportBytes preferred_host=${preferredHost ?: "none"}")
-        val discovery = discover(context.applicationContext, preferredHost, logger)
-        if (discovery.phones.isEmpty()) {
-            val failure = discovery.startFailure?.let { "NSD 启动/发现失败：$it" }
-                ?: if (discovery.servicesFound == 0) {
+
+        val appContext = context.applicationContext
+        val firstScan = discover(
+            appContext,
+            preferredHost,
+            stopEarlyOnPreferred = !preferredHost.isNullOrBlank(),
+            logger = logger,
+        )
+        val failures = mutableListOf<String>()
+        val attemptedKeys = LinkedHashSet<String>()
+        val discoveredKeys = LinkedHashSet<String>()
+        var delivered = 0
+        var attemptedService: String? = null
+        var preferredMatched = firstScan.preferredMatched
+        firstScan.phones.forEach { discoveredKeys += "${it.serviceName}@${it.host}:${it.port}" }
+
+        fun tryPhones(candidates: List<DiagnosticPhone>) {
+            for (phone in candidates) {
+                val key = "${phone.serviceName}@${phone.host}:${phone.port}"
+                if (!attemptedKeys.add(key)) continue
+                val isPreferred = preferredHost != null && sameDiagnosticHost(phone.host, preferredHost)
+                attemptedService = phone.serviceName
+                record(logger, "send attempt service=${phone.serviceName} host=${phone.host} port=${phone.port} preferred=$isPreferred")
+                try {
+                    sendOne(phone, report, logger)
+                    delivered = 1
+                    record(logger, "report accepted by service=${phone.serviceName} host=${phone.host}")
+                    break
+                } catch (e: Exception) {
+                    val types = errorTypeChain(e)
+                    failures += "${phone.serviceName}@${phone.host}:$types"
+                    record(logger, "send failed service=${phone.serviceName} host=${phone.host} error_types=$types", warning = true)
+                }
+            }
+        }
+
+        tryPhones(firstScan.phones)
+        var fallbackScan: PhoneDiscoveryResult? = null
+        if (delivered == 0 && firstScan.stoppedEarly) {
+            record(logger, "preferred phone failed after early stop; running full fallback scan")
+            fallbackScan = discover(appContext, preferredHost = null, stopEarlyOnPreferred = false, logger = logger)
+            fallbackScan.phones.forEach { discoveredKeys += "${it.serviceName}@${it.host}:${it.port}" }
+            preferredMatched = preferredMatched || fallbackScan.preferredMatched
+            tryPhones(fallbackScan.phones)
+        }
+
+        val firstFailure = firstScan.startFailure?.let { "NSD 启动/发现失败：$it" }
+        val noServices = firstScan.servicesFound == 0
+        val noPhones = discoveredKeys.isEmpty()
+        if (noPhones) {
+            val failure = firstFailure
+                ?: if (noServices) {
                     "NSD 在 ${BROWSE_WINDOW_MS}ms 内未发现开心果诊断接收服务；请结合扫描事件检查接收端广播、网络隔离和局域网连通性"
                 } else {
-                    "发现 ${discovery.servicesFound} 个服务，但没有解析出可连接地址；解析失败 ${discovery.resolutionFailures} 次"
+                    "发现 ${firstScan.servicesFound} 个服务，但没有解析出可连接地址；解析失败 ${firstScan.resolutionFailures} 次"
                 }
             record(logger, "send stopped: $failure", warning = true)
             return@withContext DiagnosticSendResult(
@@ -83,50 +135,23 @@ object PhoneDiagnosticClient {
                 failures = listOf(failure),
                 preferredHost = preferredHost,
                 preferredMatched = false,
-                scanDurationMs = discovery.elapsedMs,
+                scanDurationMs = SystemClock.elapsedRealtime() - overallStarted,
             )
-        }
-
-        val failures = mutableListOf<String>()
-        var delivered = 0
-        var attemptedService: String? = null
-        for (phone in discovery.phones) {
-            val isPreferred = preferredHost != null && sameDiagnosticHost(phone.host, preferredHost)
-            attemptedService = phone.serviceName
-            record(
-                logger,
-                "send attempt service=${phone.serviceName} host=${phone.host} port=${phone.port} preferred=$isPreferred",
-            )
-            try {
-                sendOne(phone, report, logger)
-                delivered = 1
-                record(logger, "report accepted by service=${phone.serviceName} host=${phone.host}")
-                // The report may contain private diagnostics. Stop at the first valid ACK.
-                break
-            } catch (e: Exception) {
-                val types = errorTypeChain(e)
-                failures += "${phone.serviceName}@${phone.host}:$types"
-                record(
-                    logger,
-                    "send failed service=${phone.serviceName} host=${phone.host} error_types=$types",
-                    warning = true,
-                )
-            }
         }
 
         val totalMs = SystemClock.elapsedRealtime() - overallStarted
         record(
             logger,
-            "send complete duration_ms=$totalMs discovered=${discovery.phones.size} delivered=$delivered " +
-                "preferred_host=${preferredHost ?: "none"} preferred_matched=${discovery.preferredMatched} " +
+            "send complete duration_ms=$totalMs discovered=${discoveredKeys.size} delivered=$delivered " +
+                "preferred_host=${preferredHost ?: "none"} preferred_matched=$preferredMatched " +
                 "attempted_service=${attemptedService ?: "none"} fallback_failures=${failures.size}",
         )
         DiagnosticSendResult(
-            found = discovery.phones.size,
+            found = discoveredKeys.size,
             delivered = delivered,
             failures = failures,
             preferredHost = preferredHost,
-            preferredMatched = discovery.preferredMatched,
+            preferredMatched = preferredMatched,
             scanDurationMs = totalMs,
             attemptedServiceName = attemptedService,
         )
@@ -135,24 +160,87 @@ object PhoneDiagnosticClient {
     private fun discover(
         context: Context,
         preferredHost: String?,
+        stopEarlyOnPreferred: Boolean,
+        logger: ((String) -> Unit)?,
+    ): PhoneDiscoveryResult = synchronized(discoveryLock) {
+        discoverLocked(context, preferredHost, stopEarlyOnPreferred, logger)
+    }
+
+    private fun discoverLocked(
+        context: Context,
+        preferredHost: String?,
+        stopEarlyOnPreferred: Boolean,
         logger: ((String) -> Unit)?,
     ): PhoneDiscoveryResult {
         val startedAt = SystemClock.elapsedRealtime()
         val manager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
             ?: return PhoneDiscoveryResult(emptyList(), 0, 0, "NsdManager unavailable", 0L, false)
         val phones = ConcurrentHashMap<String, DiagnosticPhone>()
-        val resolving = Collections.synchronizedSet(mutableSetOf<String>())
+        val resolveLock = Any()
+        val queuedOrResolving = HashSet<String>()
+        val resolveQueue = ArrayDeque<NsdServiceInfo>()
+        var resolveInFlight = false
+        var preferredResolved = false
+        var acceptingServices = true
         val pendingResolves = AtomicInteger(0)
         val resolveSignal = Semaphore(0)
         val discoveryStarted = CountDownLatch(1)
+        val preferredFoundLatch = CountDownLatch(1)
         val startFailure = AtomicReference<String?>(null)
         val servicesFound = AtomicInteger(0)
         val resolutionFailures = AtomicInteger(0)
+        lateinit var pumpNextResolveLocked: () -> Unit
 
-        fun finishResolve(name: String) {
-            resolving.remove(name)
-            pendingResolves.decrementAndGet()
+        fun finishResolveLocked(name: String) {
+            resolveInFlight = false
+            queuedOrResolving.remove(name)
+            pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
             resolveSignal.release()
+            if (!preferredResolved) pumpNextResolveLocked()
+        }
+
+        pumpNextResolveLocked = {
+            while (!preferredResolved && !resolveInFlight && resolveQueue.isNotEmpty()) {
+                val next = resolveQueue.removeFirst()
+                resolveInFlight = true
+                try {
+                    manager.resolveService(next, object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                            synchronized(resolveLock) {
+                                resolutionFailures.incrementAndGet()
+                                record(logger, "NSD resolve failed name=${info.serviceName} error_code=$errorCode", warning = true)
+                                finishResolveLocked(info.serviceName)
+                            }
+                        }
+
+                        override fun onServiceResolved(info: NsdServiceInfo) {
+                            val host = info.host?.hostAddress
+                            synchronized(resolveLock) {
+                                if (host.isNullOrBlank() || info.port !in 1..65535) {
+                                    resolutionFailures.incrementAndGet()
+                                    record(logger, "NSD resolve invalid name=${info.serviceName} host_present=${!host.isNullOrBlank()} port=${info.port}", warning = true)
+                                    finishResolveLocked(info.serviceName)
+                                    return
+                                }
+                                val phone = DiagnosticPhone(info.serviceName, host, info.port)
+                                phones[info.serviceName] = phone
+                                val preferred = preferredHost != null && sameDiagnosticHost(host, preferredHost)
+                                record(logger, "NSD service resolved name=${info.serviceName} host=$host port=${info.port} preferred=$preferred")
+                                if (preferred && stopEarlyOnPreferred) preferredResolved = true
+                                finishResolveLocked(info.serviceName)
+                                if (preferred && stopEarlyOnPreferred) preferredFoundLatch.countDown()
+                            }
+                        }
+                    })
+                } catch (e: Exception) {
+                    resolutionFailures.incrementAndGet()
+                    record(logger, "NSD resolve threw name=${next.serviceName} error_types=${errorTypeChain(e)}", warning = true)
+                    resolveInFlight = false
+                    queuedOrResolving.remove(next.serviceName)
+                    pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    resolveSignal.release()
+                }
+            }
         }
 
         val listener = object : NsdManager.DiscoveryListener {
@@ -163,37 +251,14 @@ object PhoneDiagnosticClient {
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!serviceInfo.serviceType.trimEnd('.').equals(SERVICE_TYPE.trimEnd('.'), true)) return
-                servicesFound.incrementAndGet()
-                record(logger, "NSD service found name=${serviceInfo.serviceName} type=${serviceInfo.serviceType}")
-                if (phones.containsKey(serviceInfo.serviceName) || !resolving.add(serviceInfo.serviceName)) return
-                pendingResolves.incrementAndGet()
-                try {
-                    manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-                            finishResolve(info.serviceName)
-                            resolutionFailures.incrementAndGet()
-                            record(logger, "NSD resolve failed name=${info.serviceName} error_code=$errorCode", warning = true)
-                        }
-
-                        override fun onServiceResolved(info: NsdServiceInfo) {
-                            val host = info.host?.hostAddress
-                            if (host.isNullOrBlank() || info.port !in 1..65535) {
-                                finishResolve(info.serviceName)
-                                resolutionFailures.incrementAndGet()
-                                record(logger, "NSD resolve invalid name=${info.serviceName} host_present=${!host.isNullOrBlank()} port=${info.port}", warning = true)
-                                return
-                            }
-                            val phone = DiagnosticPhone(info.serviceName, host, info.port)
-                            phones[info.serviceName] = phone
-                            val preferred = preferredHost != null && sameDiagnosticHost(host, preferredHost)
-                            record(logger, "NSD service resolved name=${info.serviceName} host=$host port=${info.port} preferred=$preferred")
-                            finishResolve(info.serviceName)
-                        }
-                    })
-                } catch (e: Exception) {
-                    finishResolve(serviceInfo.serviceName)
-                    resolutionFailures.incrementAndGet()
-                    record(logger, "NSD resolve threw name=${serviceInfo.serviceName} error_types=${errorTypeChain(e)}", warning = true)
+                synchronized(resolveLock) {
+                    if (!acceptingServices) return
+                    servicesFound.incrementAndGet()
+                    record(logger, "NSD service found name=${serviceInfo.serviceName} type=${serviceInfo.serviceType}")
+                    if (phones.containsKey(serviceInfo.serviceName) || !queuedOrResolving.add(serviceInfo.serviceName)) return
+                    resolveQueue.addLast(serviceInfo)
+                    pendingResolves.incrementAndGet()
+                    pumpNextResolveLocked()
                 }
             }
 
@@ -210,6 +275,7 @@ object PhoneDiagnosticClient {
                 startFailure.set("error_code=$errorCode")
                 record(logger, "NSD start failed type=$serviceType error_code=$errorCode", warning = true)
                 discoveryStarted.countDown()
+                preferredFoundLatch.countDown()
                 runCatching { manager.stopServiceDiscovery(this) }
             }
 
@@ -225,10 +291,11 @@ object PhoneDiagnosticClient {
         }.getOrNull()
         var multicastLockAcquired = false
         var discoveryRequested = false
+        var stoppedEarly = false
         record(
             logger,
             "NSD scan begin window_ms=$BROWSE_WINDOW_MS resolve_grace_ms=$RESOLVE_GRACE_MS " +
-                "preferred_host=${preferredHost ?: "none"}",
+                "preferred_host=${preferredHost ?: "none"} stop_early=$stopEarlyOnPreferred",
         )
         try {
             if (multicastLock != null) {
@@ -244,7 +311,17 @@ object PhoneDiagnosticClient {
             if (!gotStartCallback) {
                 record(logger, "NSD start callback not received within ${START_CALLBACK_TIMEOUT_MS}ms; keeping bounded scan open", warning = true)
             }
-            if (startFailure.get() == null) Thread.sleep(BROWSE_WINDOW_MS)
+            if (startFailure.get() == null) {
+                if (stopEarlyOnPreferred && !preferredHost.isNullOrBlank()) {
+                    val wokeEarly = preferredFoundLatch.await(BROWSE_WINDOW_MS, TimeUnit.MILLISECONDS)
+                    if (wokeEarly && startFailure.get() == null) {
+                        synchronized(resolveLock) { stoppedEarly = preferredResolved }
+                        if (stoppedEarly) record(logger, "preferred phone resolved; ending NSD scan early")
+                    }
+                } else {
+                    Thread.sleep(BROWSE_WINDOW_MS)
+                }
+            }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             startFailure.compareAndSet(null, "interrupted")
@@ -254,20 +331,32 @@ object PhoneDiagnosticClient {
             startFailure.compareAndSet(null, "error_types=$types")
             record(logger, "NSD scan threw error_types=$types", warning = true)
         } finally {
+            synchronized(resolveLock) {
+                acceptingServices = false
+                if (stoppedEarly && resolveQueue.isNotEmpty()) {
+                    val abandoned = resolveQueue.size
+                    resolveQueue.clear()
+                    repeat(abandoned) {
+                        pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    }
+                }
+            }
             if (discoveryRequested) {
                 runCatching { manager.stopServiceDiscovery(listener) }
                     .onFailure { record(logger, "NSD stop threw error_types=${errorTypeChain(it)}", warning = true) }
             }
-            resolveSignal.drainPermits()
-            val deadline = SystemClock.elapsedRealtime() + RESOLVE_GRACE_MS
-            while (pendingResolves.get() > 0) {
-                val remaining = deadline - SystemClock.elapsedRealtime()
-                if (remaining <= 0L) break
-                try {
-                    resolveSignal.tryAcquire(remaining, TimeUnit.MILLISECONDS)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
+            if (!stoppedEarly) {
+                resolveSignal.drainPermits()
+                val deadline = SystemClock.elapsedRealtime() + RESOLVE_GRACE_MS
+                while (pendingResolves.get() > 0) {
+                    val remaining = deadline - SystemClock.elapsedRealtime()
+                    if (remaining <= 0L) break
+                    try {
+                        resolveSignal.tryAcquire(remaining, TimeUnit.MILLISECONDS)
+                    } catch (e: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
                 }
             }
             if (multicastLockAcquired && multicastLock?.isHeld == true) {
@@ -284,7 +373,7 @@ object PhoneDiagnosticClient {
             logger,
             "NSD scan complete duration_ms=$elapsedMs services_found=${servicesFound.get()} " +
                 "resolved=${ordered.size} resolve_failures=${resolutionFailures.get()} pending=${pendingResolves.get()} " +
-                "preferred_matched=$preferredMatched start_failure=${startFailure.get() ?: "none"}",
+                "preferred_matched=$preferredMatched stopped_early=$stoppedEarly start_failure=${startFailure.get() ?: "none"}",
         )
         return PhoneDiscoveryResult(
             phones = ordered,
@@ -293,6 +382,7 @@ object PhoneDiagnosticClient {
             startFailure = startFailure.get(),
             elapsedMs = elapsedMs,
             preferredMatched = preferredMatched,
+            stoppedEarly = stoppedEarly,
         )
     }
 

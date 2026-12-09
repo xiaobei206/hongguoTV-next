@@ -72,13 +72,17 @@ class TvApplication : Application() {
                     retryAttempts = 3,
                     deviceResets = 0,
                     logger = { line ->
+                        val isPlaybackEndpoint = line.contains("/player/", ignoreCase = true) ||
+                            line.contains("video_tab", ignoreCase = true) ||
+                            line.contains("video_model", ignoreCase = true) ||
+                            line.contains("video_detail", ignoreCase = true)
                         val playbackEvent = line.startsWith("playback ", ignoreCase = true) ||
-                            line.startsWith("request transport_error", ignoreCase = true) ||
                             line.startsWith("active playback profile", ignoreCase = true) ||
                             line.startsWith("catalog profile:", ignoreCase = true) ||
-                            line.contains("/player/", ignoreCase = true) ||
                             line.contains("VideoTab", ignoreCase = true) ||
-                            line.contains("resolvePlayback", ignoreCase = true)
+                            line.contains("resolvePlayback", ignoreCase = true) ||
+                            (line.startsWith("request transport_error", ignoreCase = true) && isPlaybackEndpoint) ||
+                            isPlaybackEndpoint
                         val category = if (playbackEvent) DebugCategory.PLAYBACK else DebugCategory.APP_DATA
                         if (DebugCenter.isEnabled(category)) {
                             SdkDiagnostics.record(line)

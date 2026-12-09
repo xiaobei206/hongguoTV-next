@@ -1,6 +1,7 @@
 package com.xiaobei206.hongguotvnext
 
 import android.view.LayoutInflater
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -93,6 +94,7 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
     val context = LocalContext.current
     val rootFocus = remember { FocusRequester() }
     val pauseFocus = remember { FocusRequester() }
+    val retryFocus = remember { FocusRequester() }
 
     var menuVisible by remember { mutableStateOf(true) }
     var controlsFocused by remember { mutableStateOf(false) }
@@ -101,12 +103,14 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
     var hideDelayMs by remember { mutableLongStateOf(650L) }
     var timerKey by remember { mutableLongStateOf(0L) }
     var backArmedUntil by remember { mutableLongStateOf(0L) }
+    var lastBackHandledAt by remember { mutableLongStateOf(0L) }
     var hint by remember { mutableStateOf<String?>(null) }
     var hintKey by remember { mutableLongStateOf(0L) }
     var diagnosticsVisible by remember { mutableStateOf(false) }
     var diagnosticSnapshot by remember { mutableStateOf(PlaybackDiagnostics.snapshot()) }
     var positionTick by remember { mutableLongStateOf(0L) }
     val positionTickForUi = positionTick
+    val failure = player.state as? PlayerState.Failed
 
     fun showMenu(timeoutMs: Long, focusControls: Boolean = false) {
         menuVisible = true
@@ -128,7 +132,9 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
     }
 
     fun handleBack() {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackHandledAt < 180L) return
+        lastBackHandledAt = now
         if (menuVisible) {
             menuVisible = false
             controlsFocused = false
@@ -147,9 +153,18 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
         handleBack()
     }
 
+    LaunchedEffect(failure) {
+        if (failure == null) return@LaunchedEffect
+        menuVisible = false
+        controlsFocused = false
+        preserveInitialPauseFocusTimeout = false
+        withFrameMillis { }
+        runCatching { retryFocus.requestFocus() }
+    }
+
     // Focus the first menu action only after the menu has entered composition.
-    LaunchedEffect(menuVisible, controlsFocused) {
-        if (!menuVisible) return@LaunchedEffect
+    LaunchedEffect(menuVisible, controlsFocused, failure) {
+        if (failure != null || !menuVisible) return@LaunchedEffect
         withFrameMillis { }
         if (controlsFocused) {
             runCatching { pauseFocus.requestFocus() }
@@ -160,11 +175,11 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
 
     // A manual or automatic episode change opens the menu on a predictable control.
     LaunchedEffect(player.number) {
-        showMenu(500L)
+        if (player.state !is PlayerState.Failed) showMenu(500L)
     }
 
-    LaunchedEffect(menuVisible, controlsFocused, timerKey) {
-        if (!menuVisible) return@LaunchedEffect
+    LaunchedEffect(menuVisible, controlsFocused, timerKey, failure) {
+        if (!menuVisible || failure != null) return@LaunchedEffect
         delay(hideDelayMs)
         menuVisible = false
         controlsFocused = false
@@ -205,9 +220,53 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                     return@onPreviewKeyEvent true
                 }
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (event.key == Key.Escape) {
+                    handleBack()
+                    return@onPreviewKeyEvent true
+                }
+                if (failure != null) return@onPreviewKeyEvent false
                 when (event.key) {
-                    Key.Back, Key.Escape -> {
-                        handleBack()
+                    Key.Menu -> {
+                        if (menuVisible) {
+                            menuVisible = false
+                            controlsFocused = false
+                            runCatching { rootFocus.requestFocus() }
+                        } else {
+                            showMenu(5_000L, focusControls = true)
+                        }
+                        true
+                    }
+                    Key.MediaPlayPause -> {
+                        player.togglePause()
+                        showMenu(3_000L)
+                        true
+                    }
+                    Key.MediaPlay -> {
+                        if (player.paused) player.togglePause()
+                        showMenu(3_000L)
+                        true
+                    }
+                    Key.MediaPause -> {
+                        if (!player.paused) player.togglePause()
+                        showMenu(3_000L)
+                        true
+                    }
+                    Key.MediaFastForward -> {
+                        player.skip(10.0)
+                        showSeekHint("+10s")
+                        true
+                    }
+                    Key.MediaRewind -> {
+                        player.skip(-10.0)
+                        showSeekHint("−10s")
+                        true
+                    }
+                    Key.MediaPrevious -> {
+                        if (player.hasPrevious) player.step(-1) else showSeekHint("已经是第一集")
+                        true
+                    }
+                    Key.MediaNext -> {
+                        if (player.hasNext) player.step(1) else showSeekHint("已经是最后一集")
                         true
                     }
                     Key.DirectionLeft -> {
@@ -303,28 +362,33 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
             update = { view ->
                 if (view.player !== exo) view.player = exo
             },
-            // Transform the complete full-screen viewport. At 100% this preserves PlayerView's
-            // normal aspect-fit behavior; individual edge expansion may intentionally stretch it.
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
-                if (size.width <= 0f || size.height <= 0f) {
-                    scaleX = 1f
-                    scaleY = 1f
-                    translationX = 0f
-                    translationY = 0f
-                } else {
-                    val bounds = calibration.bounds(CalibrationTarget.VIDEO, size.width, size.height)
-                    scaleX = (bounds.right - bounds.left) / size.width
-                    scaleY = (bounds.bottom - bounds.top) / size.height
-                    translationX = bounds.left
-                    translationY = bounds.top
+            // Avoid an unnecessary AndroidView layer in the exact default geometry.
+            modifier = if (calibration.isDefault(CalibrationTarget.VIDEO)) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier.fillMaxSize().graphicsLayer {
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                    if (size.width <= 0f || size.height <= 0f) {
+                        scaleX = 1f
+                        scaleY = 1f
+                        translationX = 0f
+                        translationY = 0f
+                    } else {
+                        val bounds = calibration.bounds(CalibrationTarget.VIDEO, size.width, size.height)
+                        scaleX = (bounds.right - bounds.left) / size.width
+                        scaleY = (bounds.bottom - bounds.top) / size.height
+                        translationX = bounds.left
+                        translationY = bounds.top
+                    }
                 }
             }
         )
 
         // Keep the video surface full-screen. Only the playback controls,
         // diagnostic panel, and status overlays use the interface calibration.
-        Box(
+        val overlayModifier = if (calibration.isDefault(CalibrationTarget.INTERFACE)) {
+            Modifier.fillMaxSize()
+        } else {
             Modifier.fillMaxSize().graphicsLayer {
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                 if (size.width <= 0f || size.height <= 0f) {
@@ -340,7 +404,8 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                     translationY = bounds.top
                 }
             }
-        ) {
+        }
+        Box(overlayModifier) {
         // This is an informational overlay, intentionally independent of the
         // controls HUD: it stays visible until toggled off, like Stats for nerds.
         if (diagnosticsVisible) {
@@ -367,7 +432,6 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
             }
         }
 
-        val failure = player.state as? PlayerState.Failed
         if (failure != null) {
             Surface(
                 modifier = Modifier.align(Alignment.Center).padding(28.dp).fillMaxWidth(),
@@ -380,27 +444,33 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                 ) {
                     Text("播放失败", color = PlayerHudText, fontSize = 24.sp)
                     Text(failure.message, color = PlayerHudMuted, fontSize = 18.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PlayerControlButton(
                             label = "重新尝试",
-                            onFocused = { renewControlsTimeout() },
-                            onClick = { player.retry(); renewControlsTimeout() }
+                            modifier = Modifier.focusRequester(retryFocus),
+                            primary = true,
+                            onFocused = {},
+                            onClick = { player.retry() }
                         )
                         if (failure.diagnostic?.canRefreshDevice == true) {
                             PlayerControlButton(
                                 label = "刷新匿名设备并重试",
-                                onFocused = { renewControlsTimeout() },
-                                onClick = { player.retryWithFreshDevice(); renewControlsTimeout() }
+                                onFocused = {},
+                                onClick = { player.retryWithFreshDevice() }
                             )
                         }
+                        PlayerControlButton(
+                            label = "退出播放",
+                            onFocused = {},
+                            onClick = onBack
+                        )
                     }
                 }
             }
         }
 
-        // No controls are composed at all while hidden: there can be no
-        // stale button silhouettes or clickable remnants after the timeout.
-        if (menuVisible) {
+        // No controls are composed at all while hidden or while the failure dialog owns focus.
+        if (menuVisible && failure == null) {
             Surface(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -600,6 +670,7 @@ private fun StatsForNerds(
         mutableStateOf(List(STATS_SAMPLE_COUNT) { PlaybackStatsSample() })
     }
     val sweepPosition = remember(player.number) { mutableFloatStateOf(0f) }
+    val readSweep = remember(sweepPosition) { { sweepPosition.floatValue } }
 
     LaunchedEffect(player.number) {
         var sampleIndex = 0
@@ -686,9 +757,9 @@ private fun StatsForNerds(
         StatsTextRow("Current / Optimal Res", "$currentRes$fps / $optimal")
         StatsTextRow("Codecs", codecs)
         StatsTextRow("Decoder", decoder)
-        StatsGraphRow("Connection Speed", speed, graphHistory.value, StatsGraphKind.SPEED, sweepPosition.floatValue)
-        StatsGraphRow("Network Activity", net, graphHistory.value, StatsGraphKind.NETWORK, sweepPosition.floatValue)
-        StatsGraphRow("Buffer Health", buffer, graphHistory.value, StatsGraphKind.BUFFER, sweepPosition.floatValue)
+        StatsGraphRow("Connection Speed", speed, graphHistory.value, StatsGraphKind.SPEED, readSweep)
+        StatsGraphRow("Network Activity", net, graphHistory.value, StatsGraphKind.NETWORK, readSweep)
+        StatsGraphRow("Buffer Health", buffer, graphHistory.value, StatsGraphKind.BUFFER, readSweep)
         StatsTextRow("Dropped Frames", currentSnapshot.droppedFrames.toString())
     }
 }
@@ -733,8 +804,9 @@ private fun StatsGraphRow(
     value: String,
     samples: List<PlaybackStatsSample>,
     kind: StatsGraphKind,
-    sweepPosition: Float,
+    sweepPosition: () -> Float,
 ) {
+    val reusablePath = remember { androidx.compose.ui.graphics.Path() }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White.copy(alpha = 0.83f), fontSize = 9.sp, modifier = Modifier.width(112.dp), maxLines = 1)
         Canvas(
@@ -789,17 +861,16 @@ private fun StatsGraphRow(
                         val dx = p2.x - p1.x
                         val control1Y = (p1.y + (p2.y - p0.y) / 6f).coerceIn(0f, size.height)
                         val control2Y = (p2.y - (p3.y - p1.y) / 6f).coerceIn(0f, size.height)
-                        val curve = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(p1.x, p1.y)
-                            cubicTo(
-                                p1.x + dx / 3f, control1Y,
-                                p2.x - dx / 3f, control2Y,
-                                p2.x, p2.y,
-                            )
-                        }
+                        reusablePath.reset()
+                        reusablePath.moveTo(p1.x, p1.y)
+                        reusablePath.cubicTo(
+                            p1.x + dx / 3f, control1Y,
+                            p2.x - dx / 3f, control2Y,
+                            p2.x, p2.y,
+                        )
                         val intensity = ((ratios[index] + ratios[index + 1]) / 2f).coerceIn(0f, 1f)
                         drawPath(
-                            curve,
+                            reusablePath,
                             speedBlue.copy(alpha = 0.08f + intensity * 0.12f),
                             style = Stroke(
                                 width = (2.6f + intensity * 1.0f).dp.toPx(),
@@ -808,7 +879,7 @@ private fun StatsGraphRow(
                             ),
                         )
                         drawPath(
-                            curve,
+                            reusablePath,
                             speedBlue.copy(alpha = 0.32f + intensity * 0.68f),
                             style = Stroke(
                                 width = (1.15f + intensity * 0.45f).dp.toPx(),
@@ -853,20 +924,19 @@ private fun StatsGraphRow(
                         val y1 = size.height - previous / maxSeconds * size.height
                         val y2 = size.height - current / maxSeconds * size.height
                         val color = statsBufferHealthColor(maxOf(previous, current))
-                        val area = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(x1, size.height)
-                            lineTo(x1, y1)
-                            lineTo(x2, y2)
-                            lineTo(x2, size.height)
-                            close()
-                        }
-                        drawPath(area, color.copy(alpha = 0.16f))
+                        reusablePath.reset()
+                        reusablePath.moveTo(x1, size.height)
+                        reusablePath.lineTo(x1, y1)
+                        reusablePath.lineTo(x2, y2)
+                        reusablePath.lineTo(x2, size.height)
+                        reusablePath.close()
+                        drawPath(reusablePath, color.copy(alpha = 0.16f))
                         drawLine(color, Offset(x1, y1), Offset(x2, y2), strokeWidth = 1.7.dp.toPx())
                     }
                 }
             }
 
-            val cursor = (sweepPosition % count.toFloat()).coerceIn(0f, count.toFloat())
+            val cursor = (sweepPosition() % count.toFloat()).coerceIn(0f, count.toFloat())
             val cursorWidth = 1.3.dp.toPx()
             val cursorX = (cursor / count) * size.width
             val safeCursorX = cursorX.coerceIn(0f, (size.width - cursorWidth).coerceAtLeast(0f))

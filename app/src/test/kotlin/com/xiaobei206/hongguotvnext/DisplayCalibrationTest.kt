@@ -74,4 +74,20 @@ class DisplayCalibrationTest {
         assertEquals(15f, ui.left, 0.001f)
         assertEquals(970f, video.right, 0.001f)
     }
+
+    @Test
+    fun detectsDefaultCalibrationIndependentlyPerTarget() {
+        val defaultCalibration = DisplayCalibration()
+        assertTrue(defaultCalibration.isDefault(CalibrationTarget.INTERFACE))
+        assertTrue(defaultCalibration.isDefault(CalibrationTarget.VIDEO))
+
+        val uiOnly = DisplayCalibration(interfaceScalePercent = 95)
+        assertTrue(!uiOnly.isDefault(CalibrationTarget.INTERFACE))
+        assertTrue(uiOnly.isDefault(CalibrationTarget.VIDEO))
+
+        val videoOnly = DisplayCalibration(videoScalePercent = 95, videoLeftExpandSteps = 2)
+        assertTrue(videoOnly.isDefault(CalibrationTarget.INTERFACE))
+        assertTrue(!videoOnly.isDefault(CalibrationTarget.VIDEO))
+    }
+
 }
