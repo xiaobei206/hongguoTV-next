@@ -73,6 +73,9 @@ class TvApplication : Application() {
                     deviceResets = 0,
                     logger = { line ->
                         val playbackEvent = line.startsWith("playback ", ignoreCase = true) ||
+                            line.startsWith("request transport_error", ignoreCase = true) ||
+                            line.startsWith("active playback profile", ignoreCase = true) ||
+                            line.startsWith("catalog profile:", ignoreCase = true) ||
                             line.contains("/player/", ignoreCase = true) ||
                             line.contains("VideoTab", ignoreCase = true) ||
                             line.contains("resolvePlayback", ignoreCase = true)
