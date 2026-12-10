@@ -1,0 +1,72 @@
+package com.xiaobei206.hongguotvnext
+
+import android.content.Context
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.os.Build
+
+/**
+ * Enumerates decoder capabilities reported by Android's public MediaCodec API.
+ * This is a capability inventory, not proof that a particular file can be decoded.
+ */
+object CodecCapabilityScanner {
+    fun scan(context: Context): String = buildString {
+        appendLine("===== 设备与 SoC =====")
+        appendLine("manufacturer=\${Build.MANUFACTURER}")
+        appendLine("model=\${Build.MODEL}")
+        appendLine("device=\${Build.DEVICE}")
+        appendLine("board=\${Build.BOARD}")
+        appendLine("hardware=\${Build.HARDWARE}")
+        appendLine("soc_manufacturer=\${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else "API<31"}")
+        appendLine("soc_model=\${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "API<31"}")
+        appendLine("android=\${Build.VERSION.RELEASE} (API \${Build.VERSION.SDK_INT})")
+        appendLine("abis=\${Build.SUPPORTED_ABIS.joinToString()}")
+        appendLine("package=\${context.packageName}")
+        appendLine()
+        appendLine("===== MediaCodec 视频解码器能力 =====")
+        val infos = runCatching { MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos }
+            .getOrElse {
+                appendLine("MediaCodecList 查询失败：\${it.javaClass.simpleName}: \${it.message}")
+                return@buildString
+            }
+        var count = 0
+        for (info in infos) {
+            if (info.isEncoder) continue
+            val videoTypes = info.supportedTypes.filter { it.startsWith("video/", ignoreCase = true) }
+            if (videoTypes.isEmpty()) continue
+            if (count++ >= 100) {
+                appendLine("…解码器数量超过 100，后续条目省略")
+                break
+            }
+            val hardware = if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated else
+                !info.name.contains("google", true) &&
+                    !info.name.contains("software", true) &&
+                    !info.name.contains("ffmpeg", true)
+            val software = if (Build.VERSION.SDK_INT >= 29) info.isSoftwareOnly else !hardware
+            appendLine()
+            appendLine("decoder=\${info.name}")
+            appendLine("hardware_accelerated=$hardware software_only=$software vendor=\${info.isVendor}")
+            for (mime in videoTypes) {
+                appendLine("  mime=$mime")
+                val caps = runCatching { info.getCapabilitiesForType(mime) }.getOrNull()
+                if (caps == null) {
+                    appendLine("  capabilities=unavailable")
+                    continue
+                }
+                appendLine("  secure_playback=\${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) }.getOrDefault(false)}")
+                appendLine("  adaptive_playback=\${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) }.getOrDefault(false)}")
+                appendLine("  color_formats=\${caps.colorFormats.joinToString()}")
+                appendLine("  profile_levels=\${caps.profileLevels.joinToString { "profile=\${it.profile},level=\${it.level}" }.ifBlank { "none reported" }}")
+                val video = caps.videoCapabilities
+                if (video != null) {
+                    appendLine("  max_width=\${video.supportedWidths.upper} max_height=\${video.supportedHeights.upper}")
+                    appendLine("  width_range=\${video.supportedWidths} height_range=\${video.supportedHeights}")
+                    appendLine("  bitrate_range=\${video.bitrateRange}")
+                }
+            }
+        }
+        appendLine()
+        appendLine("decoder_count=$count")
+        appendLine("说明：以上是系统注册解码器声明的能力；不代表任意封装、CENC 加密、Profile/Level 或码流均能实际播放。")
+    }.take(48 * 1024)
+}
