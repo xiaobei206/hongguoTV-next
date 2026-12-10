@@ -92,7 +92,7 @@ class AppModel(
         rankBoard = s.rankBoard
         if (s.day == todayKey()) newDate = s.newDate
         player.chooseSpeed(s.speed)
-        s.quality?.let(player::chooseQuality)
+        s.quality?.let(player::setQualityPreference)
         player.chooseDanmaku(danmakuSupported && s.danmaku)
     }
 
