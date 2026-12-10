@@ -751,7 +751,7 @@ class Player internal constructor(
                 val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
                 preferredQuality = lower
                 debugLog {
-                    "decoder failed at ${quality}p; no usable same-definition AVC fallback; " +
+                    "decoder failed at ${quality}p; same-definition AVC fallback unavailable or already failed; " +
                         "retrying at ${lower}p from ${resumeAt}s"
                 }
                 play(id, number, resumeAt.coerceAtLeast(0.0))
