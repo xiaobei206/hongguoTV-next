@@ -179,6 +179,8 @@ class Player internal constructor(
     private var decoderFallbackTried = false
     private var sameQualityCodecFallbackTried = false
     private var preferAvcForCurrentEpisode = false
+    // A decoder fallback applies only to the current episode; it must never overwrite the viewer's saved preference.
+    private var decoderFallbackQuality: Int? = null
     private var availableStreams: List<Stream> = emptyList()
 
     /** The definition the viewer picked, which later episodes keep to as near as they can; null for the best. */
@@ -263,6 +265,7 @@ class Player internal constructor(
             decoderFallbackTried = false
             sameQualityCodecFallbackTried = false
             preferAvcForCurrentEpisode = false
+            decoderFallbackQuality = null
             availableStreams = emptyList()
         }
         if (seriesID != this.seriesID) wide = false // another series may be shot the other way
@@ -366,7 +369,8 @@ class Player internal constructor(
         val pb = r.playback
         val sourcesAvailable = playable(pb.streams)
         val preferredCodec = if (preferAvcForCurrentEpisode) "avc" else null
-        val s = pickStream(sourcesAvailable, preferredQuality, preferredCodec)
+        val targetQuality = decoderFallbackQuality ?: preferredQuality
+        val s = pickStream(sourcesAvailable, targetQuality, preferredCodec)
             ?: throw AppError("这一集没有可以播放的视频")
         availableStreams = sourcesAvailable
         if (s.hls || s.dash || pb.audioUrl.isNotEmpty()) throw AppError("暂不支持这种视频格式")
@@ -379,7 +383,7 @@ class Player internal constructor(
         val sources = mutableListOf(s.url.trim())
         if (s.backupUrl.isNotBlank() && s.backupUrl != s.url) sources += s.backupUrl.trim()
         val oldWarm = prefetchedStreams.remove(ep.id)
-        val warmed = oldWarm?.takeIf { it.result === r && it.quality == preferredQuality }
+        val warmed = oldWarm?.takeIf { it.result === r && it.quality == targetQuality }
         if (oldWarm != null && warmed == null) streams.releaseMemory(oldWarm.uri)
         val uri = warmed?.uri ?: streams.register(sources, key)
         activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
@@ -458,21 +462,30 @@ class Player internal constructor(
         video.speed = r
     }
 
-    /** Plays the episode on in the definition nearest q, and the episodes after in it too. */
-    fun chooseQuality(q: Int) = setQualityPreference(q)
-
-    /** Sets the cold-start/default definition; null means automatic highest quality. */
-    fun setQualityPreference(q: Int?) {
-        val changed = preferredQuality != q
+    /** Immediately switches the current episode to q, and remembers q for later episodes. */
+    fun chooseQuality(q: Int) {
+        val mustRestart = q != quality || decoderFallbackQuality != null
         preferredQuality = q
-        if (!changed) return
+        decoderFallbackQuality = null
         decoderFallbackTried = false
         sameQualityCodecFallbackTried = false
         preferAvcForCurrentEpisode = false
+        if (!mustRestart) return
         val id = seriesID ?: return
-        if (q == quality || !(state == PlayerState.Playing || state == PlayerState.Buffering)) return
+        if (state != PlayerState.Playing && state != PlayerState.Buffering) return
         val t = video.position
         play(id, number, if (t.isFinite()) t else 0.0)
+    }
+
+    /** Saves the cold-start/default definition only; it never starts or restarts playback. */
+    fun setQualityPreference(q: Int?) {
+        if (preferredQuality == q) return
+        preferredQuality = q
+        // The current item keeps playing unchanged. A retry/new episode uses the new preference.
+        decoderFallbackQuality = null
+        decoderFallbackTried = false
+        sameQualityCodecFallbackTried = false
+        preferAvcForCurrentEpisode = false
     }
 
     fun chooseSleep(s: Sleep) {
@@ -755,7 +768,7 @@ class Player internal constructor(
                 val current = video.position
                 val saved = app.history.get(id)?.takeIf { it.episode == number && !it.finished }?.position ?: start
                 val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
-                preferredQuality = lower
+                decoderFallbackQuality = lower
                 debugLog {
                     "decoder failed at ${quality}p; same-definition AVC fallback unavailable or already failed; " +
                         "retrying at ${lower}p from ${resumeAt}s"
