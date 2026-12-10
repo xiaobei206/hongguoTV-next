@@ -101,6 +101,7 @@ fun DiagnosticsScreen(
     var storageBytes by remember { mutableLongStateOf(0L) }
     var transferState by remember { mutableStateOf("诊断报告尚未发送") }
     var installCheckSummary by remember { mutableStateOf("尚未执行更新安装专项检测") }
+    var codecCapabilitySummary by remember { mutableStateOf("") }
     var resetStatus by remember { mutableStateOf("尚未手动更换匿名设备") }
     var clearConfirmOpen by remember { mutableStateOf(false) }
     var resetConfirmOpen by remember { mutableStateOf(false) }
@@ -138,7 +139,11 @@ fun DiagnosticsScreen(
     )
 
     fun makeReport(snapshot: String, selected: Set<DebugCategory>): String =
-        DebugCenter.buildReport(snapshot, selected)
+        DebugCenter.buildReport(
+            if (codecCapabilitySummary.isBlank()) snapshot
+            else snapshot + "\n\n===== 芯片解码器能力扫描 =====\n" + codecCapabilitySummary,
+            selected,
+        )
 
     LaunchedEffect(Unit) {
         refreshLogs()
@@ -198,6 +203,16 @@ fun DiagnosticsScreen(
             DebugCenter.record(DebugCategory.UPDATE_INSTALL, "手动安装环境检测完成：${result.replace('\n', ' ')}")
             transferState = if (updateInstallEnabled) "安装检测完成，结果已纳入 DEBUG"
                 else "检测完成；开启「更新与安装」DEBUG 后再复制/发送才能附带这份结果"
+        }
+    }
+
+    fun runCodecCapabilityScan() {
+        scope.launch {
+            transferState = "正在扫描电视注册的视频解码器…"
+            val result = withContext(Dispatchers.IO) { CodecCapabilityScanner.scan(context) }
+            codecCapabilitySummary = result
+            DebugCenter.record(DebugCategory.APP_DATA, "芯片解码能力扫描完成：" + result.lineSequence().take(8).joinToString(" | "))
+            transferState = "解码能力扫描完成；复制/发送报告时会自动附带完整结果"
         }
     }
 
@@ -262,6 +277,36 @@ fun DiagnosticsScreen(
                         refreshLogs()
                     },
                 )
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
+                    border = BorderStroke(1.dp, Color(0xFF397A9A)),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("芯片解码能力扫描", color = Color(0xFFF3F6FA), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (codecCapabilitySummary.isBlank()) "读取 Android 注册的视频硬件/软件解码器、编码类型、Profile/Level、尺寸和色彩格式"
+                                else codecCapabilitySummary.lineSequence().take(2).joinToString(" · "),
+                                color = Color(0xFF9EACBA), fontSize = 11.sp, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("系统声明能力清单，不等同于特定视频实际播放成功", color = Color(0xFFD6E0EA), fontSize = 10.sp)
+                        }
+                        DiagnosticActionButton(
+                            label = if (codecCapabilitySummary.isBlank()) "开始扫描" else "重新扫描",
+                            onClick = ::runCodecCapabilityScan,
+                            modifier = Modifier.widthIn(min = 96.dp), height = 40.dp,
+                            primary = true, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
