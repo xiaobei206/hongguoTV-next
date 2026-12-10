@@ -45,7 +45,7 @@ object CodecCapabilityScanner {
             val software = if (Build.VERSION.SDK_INT >= 29) info.isSoftwareOnly else !hardware
             appendLine()
             appendLine("decoder=${info.name}")
-            appendLine("hardware_accelerated=$hardware software_only=$software vendor=${info.isVendor}")
+            appendLine("hardware_accelerated=$hardware software_only=$software vendor=${if (Build.VERSION.SDK_INT >= 29) info.isVendor else false}")
             for (mime in videoTypes) {
                 appendLine("  mime=$mime")
                 val caps = runCatching { info.getCapabilitiesForType(mime) }.getOrNull()
