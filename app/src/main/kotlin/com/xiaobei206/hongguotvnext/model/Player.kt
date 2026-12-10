@@ -177,6 +177,9 @@ class Player internal constructor(
     var sourceBitrate by mutableStateOf(0L)
         private set
     private var decoderFallbackTried = false
+    private var sameQualityCodecFallbackTried = false
+    private var preferAvcForCurrentEpisode = false
+    private var availableStreams: List<Stream> = emptyList()
 
     /** The definition the viewer picked, which later episodes keep to as near as they can; null for the best. */
     var preferredQuality by mutableStateOf<Int?>(null)
@@ -255,7 +258,12 @@ class Player internal constructor(
         prefetchJob?.cancel()
         prefetchJob = null
         gen++
-        if (seriesID != this.seriesID || n != number) decoderFallbackTried = false
+        if (seriesID != this.seriesID || n != number) {
+            decoderFallbackTried = false
+            sameQualityCodecFallbackTried = false
+            preferAvcForCurrentEpisode = false
+            availableStreams = emptyList()
+        }
         if (seriesID != this.seriesID) wide = false // another series may be shot the other way
         this.seriesID = seriesID
         number = n
@@ -355,7 +363,11 @@ class Player internal constructor(
      */
     private fun makeItem(r: PlaybackResult, sp: SeriesPage, ep: Episode): VideoItem {
         val pb = r.playback
-        val s = pickStream(pb.streams, preferredQuality) ?: throw AppError("这一集没有可以播放的视频")
+        val sourcesAvailable = playable(pb.streams)
+        val preferredCodec = if (preferAvcForCurrentEpisode) "avc" else null
+        val s = pickStream(sourcesAvailable, preferredQuality, preferredCodec)
+            ?: throw AppError("这一集没有可以播放的视频")
+        availableStreams = sourcesAvailable
         if (s.hls || s.dash || pb.audioUrl.isNotEmpty()) throw AppError("暂不支持这种视频格式")
         var key: ByteArray? = null
         if (pb.protected || s.protected) {
@@ -371,7 +383,16 @@ class Player internal constructor(
         val uri = warmed?.uri ?: streams.register(sources, key)
         activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
         activeStreamUri = uri
-        playbackDebugLog { "play: ${ep.id} ${s.definition} ${s.codec} encrypted=${key != null} prefetched=${warmed != null}" }
+        val qualityCodecs = sourcesAvailable
+            .filter { lines(it) == lines(s) && !it.hls && !it.dash }
+            .map { it.codec.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+        playbackDebugLog {
+            "play: ${ep.id} ${s.definition} ${s.codec} quality_codecs=${qualityCodecs.joinToString(",")} " +
+                "encrypted=${key != null} prefetched=${warmed != null}"
+        }
         qualities = playable(pb.streams).map(::lines).toSortedSet().sortedDescending()
         quality = lines(s)
         selectedCodec = s.codec
@@ -439,6 +460,8 @@ class Player internal constructor(
     /** Plays the episode on in the definition nearest q, and the episodes after in it too. */
     fun chooseQuality(q: Int) {
         decoderFallbackTried = false
+        sameQualityCodecFallbackTried = false
+        preferAvcForCurrentEpisode = false
         preferredQuality = q
         val id = seriesID ?: return
         if (q == quality || !(state == PlayerState.Playing || state == PlayerState.Buffering)) return
@@ -694,6 +717,30 @@ class Player internal constructor(
     private fun itemFailed(message: String, decoderFailure: Boolean = false) {
         if (episodeID.isEmpty()) return
         debugLog { "player: $message" }
+
+        // Some TV firmware exposes a working HEVC decoder at 720p but fails
+        // at 1080p. Before reducing resolution, retry an AVC/H.264 stream at
+        // the same definition when the playback response actually has one.
+        if (decoderFailure && !sameQualityCodecFallbackTried && isHevcCodec(selectedCodec)) {
+            val hasSameQualityAvc = availableStreams.any {
+                lines(it) == quality && isAvcCodec(it.codec) && !it.hls && !it.dash
+            }
+            val id = seriesID
+            if (hasSameQualityAvc && id != null) {
+                sameQualityCodecFallbackTried = true
+                preferAvcForCurrentEpisode = true
+                val current = video.position
+                val saved = app.history.get(id)
+                    ?.takeIf { it.episode == number && !it.finished }?.position ?: start
+                val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
+                debugLog {
+                    "decoder failed at ${quality}p HEVC; retrying same-definition AVC/H.264 from ${resumeAt}s"
+                }
+                play(id, number, resumeAt.coerceAtLeast(0.0))
+                return
+            }
+        }
+
         if (decoderFailure && !decoderFallbackTried) {
             val lower = qualities.filter { it < quality }.maxOrNull()
             val id = seriesID
@@ -703,7 +750,10 @@ class Player internal constructor(
                 val saved = app.history.get(id)?.takeIf { it.episode == number && !it.finished }?.position ?: start
                 val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
                 preferredQuality = lower
-                debugLog { "decoder failed at ${quality}p; retrying at ${lower}p from ${resumeAt}s" }
+                debugLog {
+                    "decoder failed at ${quality}p; no usable same-definition AVC fallback; " +
+                        "retrying at ${lower}p from ${resumeAt}s"
+                }
                 play(id, number, resumeAt.coerceAtLeast(0.0))
                 return
             }
@@ -894,11 +944,45 @@ class Player internal constructor(
  * the lowest if all are above it; the best of all when q is null. Of
  * streams the same, the richest.
  */
-fun pickStream(streams: List<Stream>, near: Int? = null): Stream? {
+fun pickStream(streams: List<Stream>, near: Int? = null, preferredCodec: String? = null): Stream? {
     val ok = playable(streams)
-    val order = compareBy<Stream>({ lines(it) }, { it.bitrate })
+    // Preserve the original resolution/bitrate ordering unless a failed
+    // decoder explicitly asks us to try another codec at the same quality.
+    if (preferredCodec == null) {
+        val order = compareBy<Stream>({ lines(it) }, { it.bitrate })
+        if (near == null) return ok.maxWithOrNull(order)
+        return ok.filter { lines(it) <= near }.maxWithOrNull(order) ?: ok.minByOrNull { lines(it) }
+    }
+
+    val order = compareBy<Stream>(
+        { lines(it) },
+        { if (codecMatchesPreference(it.codec, preferredCodec)) 1 else 0 },
+        { it.bitrate },
+    )
     if (near == null) return ok.maxWithOrNull(order)
-    return ok.filter { lines(it) <= near }.maxWithOrNull(order) ?: ok.minByOrNull { lines(it) }
+    val withinLimit = ok.filter { lines(it) <= near }
+    if (withinLimit.isNotEmpty()) return withinLimit.maxWithOrNull(order)
+    val lowestDefinition = ok.minOfOrNull(::lines) ?: return null
+    return ok.filter { lines(it) == lowestDefinition }
+        .maxWithOrNull(compareBy<Stream>({ if (codecMatchesPreference(it.codec, preferredCodec)) 1 else 0 }, { it.bitrate }))
+}
+
+private fun codecMatchesPreference(codec: String, preferredCodec: String): Boolean =
+    when (preferredCodec.lowercase()) {
+        "avc", "h264" -> isAvcCodec(codec)
+        "hevc", "h265" -> isHevcCodec(codec)
+        else -> codec.contains(preferredCodec, ignoreCase = true)
+    }
+
+private fun isAvcCodec(codec: String): Boolean {
+    val normalized = codec.lowercase().replace(".", "").replace("-", "").replace("_", "")
+    return normalized.contains("h264") || normalized.contains("avc")
+}
+
+private fun isHevcCodec(codec: String): Boolean {
+    val normalized = codec.lowercase().replace(".", "").replace("-", "").replace("_", "")
+    return normalized.contains("hevc") || normalized.contains("h265") ||
+        normalized.contains("hvc1") || normalized.contains("hev1")
 }
 
 /** The streams with somewhere to fetch them from. */
