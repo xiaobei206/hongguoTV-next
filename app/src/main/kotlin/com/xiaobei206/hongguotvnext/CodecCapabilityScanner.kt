@@ -12,21 +12,21 @@ import android.os.Build
 object CodecCapabilityScanner {
     fun scan(context: Context): String = buildString {
         appendLine("===== 设备与 SoC =====")
-        appendLine("manufacturer=\${Build.MANUFACTURER}")
-        appendLine("model=\${Build.MODEL}")
-        appendLine("device=\${Build.DEVICE}")
-        appendLine("board=\${Build.BOARD}")
-        appendLine("hardware=\${Build.HARDWARE}")
-        appendLine("soc_manufacturer=\${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else "API<31"}")
-        appendLine("soc_model=\${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "API<31"}")
-        appendLine("android=\${Build.VERSION.RELEASE} (API \${Build.VERSION.SDK_INT})")
-        appendLine("abis=\${Build.SUPPORTED_ABIS.joinToString()}")
-        appendLine("package=\${context.packageName}")
+        appendLine("manufacturer=${Build.MANUFACTURER}")
+        appendLine("model=${Build.MODEL}")
+        appendLine("device=${Build.DEVICE}")
+        appendLine("board=${Build.BOARD}")
+        appendLine("hardware=${Build.HARDWARE}")
+        appendLine("soc_manufacturer=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else "API<31"}")
+        appendLine("soc_model=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "API<31"}")
+        appendLine("android=${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        appendLine("abis=${Build.SUPPORTED_ABIS.joinToString()}")
+        appendLine("package=${context.packageName}")
         appendLine()
         appendLine("===== MediaCodec 视频解码器能力 =====")
         val infos = runCatching { MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos }
             .getOrElse {
-                appendLine("MediaCodecList 查询失败：\${it.javaClass.simpleName}: \${it.message}")
+                appendLine("MediaCodecList 查询失败：${it.javaClass.simpleName}: ${it.message}")
                 return@buildString
             }
         var count = 0
@@ -44,8 +44,8 @@ object CodecCapabilityScanner {
                     !info.name.contains("ffmpeg", true)
             val software = if (Build.VERSION.SDK_INT >= 29) info.isSoftwareOnly else !hardware
             appendLine()
-            appendLine("decoder=\${info.name}")
-            appendLine("hardware_accelerated=$hardware software_only=$software vendor=\${info.isVendor}")
+            appendLine("decoder=${info.name}")
+            appendLine("hardware_accelerated=$hardware software_only=$software vendor=${info.isVendor}")
             for (mime in videoTypes) {
                 appendLine("  mime=$mime")
                 val caps = runCatching { info.getCapabilitiesForType(mime) }.getOrNull()
@@ -53,15 +53,15 @@ object CodecCapabilityScanner {
                     appendLine("  capabilities=unavailable")
                     continue
                 }
-                appendLine("  secure_playback=\${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) }.getOrDefault(false)}")
-                appendLine("  adaptive_playback=\${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) }.getOrDefault(false)}")
-                appendLine("  color_formats=\${caps.colorFormats.joinToString()}")
-                appendLine("  profile_levels=\${caps.profileLevels.joinToString { "profile=\${it.profile},level=\${it.level}" }.ifBlank { "none reported" }}")
+                appendLine("  secure_playback=${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) }.getOrDefault(false)}")
+                appendLine("  adaptive_playback=${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) }.getOrDefault(false)}")
+                appendLine("  color_formats=${caps.colorFormats.joinToString()}")
+                appendLine("  profile_levels=${caps.profileLevels.joinToString { "profile=${it.profile},level=${it.level}" }.ifBlank { "none reported" }}")
                 val video = caps.videoCapabilities
                 if (video != null) {
-                    appendLine("  max_width=\${video.supportedWidths.upper} max_height=\${video.supportedHeights.upper}")
-                    appendLine("  width_range=\${video.supportedWidths} height_range=\${video.supportedHeights}")
-                    appendLine("  bitrate_range=\${video.bitrateRange}")
+                    appendLine("  max_width=${video.supportedWidths.upper} max_height=${video.supportedHeights.upper}")
+                    appendLine("  width_range=${video.supportedWidths} height_range=${video.supportedHeights}")
+                    appendLine("  bitrate_range=${video.bitrateRange}")
                 }
             }
         }
