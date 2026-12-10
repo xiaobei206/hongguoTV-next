@@ -182,7 +182,8 @@ class Player internal constructor(
     private var availableStreams: List<Stream> = emptyList()
 
     /** The definition the viewer picked, which later episodes keep to as near as they can; null for the best. */
-    var preferredQuality by mutableStateOf<Int?>(null)
+    // Fresh installs prefer 1080p; a saved viewer choice from Session overrides this on startup.
+    var preferredQuality by mutableStateOf<Int?>(1080)
         private set
     var sleep by mutableStateOf<Sleep>(Sleep.Off)
         private set
@@ -458,11 +459,16 @@ class Player internal constructor(
     }
 
     /** Plays the episode on in the definition nearest q, and the episodes after in it too. */
-    fun chooseQuality(q: Int) {
+    fun chooseQuality(q: Int) = setQualityPreference(q)
+
+    /** Sets the cold-start/default definition; null means automatic highest quality. */
+    fun setQualityPreference(q: Int?) {
+        val changed = preferredQuality != q
+        preferredQuality = q
+        if (!changed) return
         decoderFallbackTried = false
         sameQualityCodecFallbackTried = false
         preferAvcForCurrentEpisode = false
-        preferredQuality = q
         val id = seriesID ?: return
         if (q == quality || !(state == PlayerState.Playing || state == PlayerState.Buffering)) return
         val t = video.position
