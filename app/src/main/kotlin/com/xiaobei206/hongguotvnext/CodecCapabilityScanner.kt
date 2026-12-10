@@ -25,7 +25,15 @@ object CodecCapabilityScanner {
             hardware = Build.HARDWARE,
             apiLevel = Build.VERSION.SDK_INT,
         )
+        val useSurfaceView = MediaCodecQueueingPolicy.shouldUseSurfaceView(
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            device = Build.DEVICE,
+            hardware = Build.HARDWARE,
+            apiLevel = Build.VERSION.SDK_INT,
+        )
         appendLine("media_codec_queueing=${if (forceSynchronousQueueing) "forced_synchronous" else "platform_default"}")
+        appendLine("player_surface=${if (useSurfaceView) "surface_view" else "texture_view"}")
 
         appendLine("soc_manufacturer=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else "API<31"}")
         appendLine("soc_model=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "API<31"}")

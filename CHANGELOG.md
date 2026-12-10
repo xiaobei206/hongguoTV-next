@@ -1,3 +1,11 @@
+## v0.1.55 — 华为 Novatek 电视 SurfaceView 定向实验（待实机验证）
+
+- 针对已确认的 HUAWEI NYHS-360A / HWNYHS-360A、Novatek n82002、Android 12+ 设备，将视频输出从 TextureView 切换为 SurfaceView，验证是否能解决硬件 HEVC 解码失败。
+- 设备匹配沿用严格白名单；其他厂商、其他华为型号以及 Android 12 以下设备继续使用 TextureView。
+- 保留 v0.1.54 的同步 MediaCodec 队列设置；本版不改变 CENC 数据源、解码器优先级、清晰度选择及自动回退逻辑。
+- 芯片解码能力扫描新增 player_surface 字段，可核实设备实际选择 surface_view 或 texture_view。
+- 新增 SurfaceView 设备匹配单元测试；CI 与目标电视实播结果以实际验证为准。
+
 ## [0.1.54] - 2026-12-10 · 华为 Novatek Android 12 解码队列兼容试验
 
 - 仅对设备标识同时匹配 `manufacturer=HUAWEI`、型号 `NYHS-360A`（或设备名 `HWNYHS-360A`）、`hardware=n82002)，且 Android API 31 及以上的设备，强制 Media3 MediaCodec 使用同步队列。

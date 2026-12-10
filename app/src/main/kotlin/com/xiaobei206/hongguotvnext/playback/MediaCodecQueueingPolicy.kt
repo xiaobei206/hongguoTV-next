@@ -1,14 +1,31 @@
 package com.xiaobei206.hongguotvnext.playback
 
 /**
- * Device-scoped workaround for the reported Huawei NYHS-360A / Novatek n82002
- * MediaCodec runtime decode failure on Android 12+.
- *
- * Matching is intentionally strict so other Huawei TVs and all unrelated TV
- * vendors keep Media3's platform-default queueing behavior.
+ * Device-scoped compatibility policy for the reported Huawei NYHS-360A /
+ * Novatek n82002 TV. Other devices retain the existing Media3 defaults.
  */
 internal object MediaCodecQueueingPolicy {
     fun shouldForceSynchronousQueueing(
+        manufacturer: String,
+        model: String,
+        device: String,
+        hardware: String,
+        apiLevel: Int,
+    ): Boolean = isTargetHuaweiNovatekTv(manufacturer, model, device, hardware, apiLevel)
+
+    /**
+     * SurfaceView is an isolated experiment for the exact TV where HEVC fails
+     * with the vendor decoder. Keep TextureView on every unrelated device.
+     */
+    fun shouldUseSurfaceView(
+        manufacturer: String,
+        model: String,
+        device: String,
+        hardware: String,
+        apiLevel: Int,
+    ): Boolean = isTargetHuaweiNovatekTv(manufacturer, model, device, hardware, apiLevel)
+
+    private fun isTargetHuaweiNovatekTv(
         manufacturer: String,
         model: String,
         device: String,

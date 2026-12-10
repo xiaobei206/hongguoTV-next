@@ -1,6 +1,7 @@
 package com.xiaobei206.hongguotvnext
 
 import android.view.LayoutInflater
+import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -72,6 +73,7 @@ import com.xiaobei206.hongguotvnext.model.Player
 import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.TimeControl
 import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
+import com.xiaobei206.hongguotvnext.playback.MediaCodecQueueingPolicy
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -348,8 +350,20 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
     ) {
         AndroidView(
             factory = { viewContext ->
+                val useSurfaceView = MediaCodecQueueingPolicy.shouldUseSurfaceView(
+                    manufacturer = Build.MANUFACTURER,
+                    model = Build.MODEL,
+                    device = Build.DEVICE,
+                    hardware = Build.HARDWARE,
+                    apiLevel = Build.VERSION.SDK_INT,
+                )
+                val playerViewLayout = if (useSurfaceView) {
+                    R.layout.tv_player_view_surface
+                } else {
+                    R.layout.tv_player_view_texture
+                }
                 (LayoutInflater.from(viewContext)
-                    .inflate(R.layout.tv_player_view_texture, null, false) as PlayerView).apply {
+                    .inflate(playerViewLayout, null, false) as PlayerView).apply {
                     useController = false
                     this.player = exo
                     setKeepContentOnPlayerReset(true)
