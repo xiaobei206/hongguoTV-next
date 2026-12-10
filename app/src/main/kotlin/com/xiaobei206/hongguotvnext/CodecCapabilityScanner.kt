@@ -17,6 +17,15 @@ object CodecCapabilityScanner {
         appendLine("device=${Build.DEVICE}")
         appendLine("board=${Build.BOARD}")
         appendLine("hardware=${Build.HARDWARE}")
+        val forceSynchronousQueueing = MediaCodecQueueingPolicy.shouldForceSynchronousQueueing(
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            device = Build.DEVICE,
+            hardware = Build.HARDWARE,
+            apiLevel = Build.VERSION.SDK_INT,
+        )
+        appendLine("media_codec_queueing=${if (forceSynchronousQueueing) "forced_synchronous" else "platform_default"}")
+
         appendLine("soc_manufacturer=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else "API<31"}")
         appendLine("soc_model=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "API<31"}")
         appendLine("android=${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")

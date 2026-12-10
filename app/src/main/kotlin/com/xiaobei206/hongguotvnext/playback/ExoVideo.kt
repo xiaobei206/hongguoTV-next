@@ -3,6 +3,7 @@
 package com.xiaobei206.hongguotvnext.playback
 
 import android.content.Context
+import android.os.Build
 import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -34,10 +35,7 @@ import androidx.compose.runtime.setValue
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Factory) : Video {
     val exo: ExoPlayer = ExoPlayer.Builder(context)
-        .setRenderersFactory(
-            // A device whose hardware decoder fails on a stream falls back to another.
-            DefaultRenderersFactory(context).setEnableDecoderFallback(true),
-        )
+        .setRenderersFactory(createRenderersFactory(context))
         .setMediaSourceFactory(ProgressiveMediaSource.Factory(CencDataSource.Factory(registry, http)))
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
@@ -175,6 +173,33 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
     /** The video's picture, as width over height; 9:16 until it is known. Picture in picture follows it. */
     var aspect by mutableFloatStateOf(9f / 16f)
         private set
+}
+
+
+/**
+ * Keep the Android 12 asynchronous MediaCodec queueing default everywhere except
+ * the specifically diagnosed Huawei/Novatek NYHS-360A target.
+ */
+private fun createRenderersFactory(context: Context): DefaultRenderersFactory {
+    val forceSynchronousQueueing = MediaCodecQueueingPolicy.shouldForceSynchronousQueueing(
+        manufacturer = Build.MANUFACTURER,
+        model = Build.MODEL,
+        device = Build.DEVICE,
+        hardware = Build.HARDWARE,
+        apiLevel = Build.VERSION.SDK_INT,
+    )
+    playbackDebugLog {
+        "MediaCodec queueing policy: ${if (forceSynchronousQueueing) "forced_synchronous" else "platform_default"} " +
+            "(manufacturer=${Build.MANUFACTURER}, model=${Build.MODEL}, device=${Build.DEVICE}, " +
+            "hardware=${Build.HARDWARE}, api=${Build.VERSION.SDK_INT})"
+    }
+    return DefaultRenderersFactory(context).apply {
+        if (forceSynchronousQueueing) {
+            forceDisableMediaCodecAsynchronousQueueing()
+        }
+        // Preserve the existing decoder-initialization fallback behavior.
+        setEnableDecoderFallback(true)
+    }
 }
 
 /** Only actual codec failures are eligible for automatic quality reduction. */
