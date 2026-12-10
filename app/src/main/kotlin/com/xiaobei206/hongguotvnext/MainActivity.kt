@@ -1870,17 +1870,17 @@ private fun SettingsScreen(
         val defaultQuality = model?.player?.preferredQuality
         SettingsActionRow(
             title = if (defaultQuality == 1080) "✓ 1080P 优先" else "1080P 优先",
-            description = "每次冷启动优先选择不高于 1080P 的最高可用流；没有 1080P 时自动选较低清晰度",
+            description = "新开始的剧集优先选择不高于 1080P 的最高可用流；不打断当前播放，没有 1080P 时自动选较低清晰度",
             onClick = { model?.player?.setQualityPreference(1080) }
         )
         SettingsActionRow(
             title = if (defaultQuality == 720) "✓ 720P 优先" else "720P 优先",
-            description = "适合解码能力有限或网络条件较弱的电视",
+            description = "后续新开始的剧集优先选 720P；不改变当前正在播放的视频",
             onClick = { model?.player?.setQualityPreference(720) }
         )
         SettingsActionRow(
             title = if (defaultQuality == null) "✓ 自动（最高）" else "自动（最高）",
-            description = "不限制分辨率，选择资源列表中最高可用清晰度",
+            description = "后续新开始的剧集不限制分辨率，优先选择资源列表中最高可用清晰度",
             onClick = { model?.player?.setQualityPreference(null) }
         )
 
