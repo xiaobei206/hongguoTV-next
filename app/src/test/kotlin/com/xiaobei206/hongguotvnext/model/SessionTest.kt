@@ -84,6 +84,64 @@ class SessionTest {
         assertFalse(m2.player.isPresented)
     }
 
+    /** Changing the settings-page default must not restart a video or mark the player as presented. */
+    @Test
+    fun changingDefaultQualityDoesNotRestartCurrentPlayback() = runTest {
+        val catalog = FakeCatalog().apply { playable("quality", 1) }
+        val video = FakeVideo()
+        val model = testModel(backgroundScope, catalog, video)
+        model.player.setQualityPreference(720)
+        model.player.play("quality", 1)
+        runCurrent()
+        video.reports(TimeControl.PLAYING)
+
+        val currentItem = video.loaded
+        assertTrue(model.player.isPresented)
+        assertTrue(video.wantsToPlay)
+
+        model.player.setQualityPreference(1080)
+        runCurrent()
+
+        assertEquals(1080, model.player.preferredQuality)
+        assertTrue(model.player.isPresented)
+        assertTrue(video.wantsToPlay)
+        org.junit.Assert.assertSame(currentItem, video.loaded)
+    }
+
+    /** A temporary decoder fallback changes the current stream, not the saved viewer preference. */
+    @Test
+    fun decoderFallbackDoesNotOverwriteDefaultQualityPreference() = runTest {
+        val catalog = FakeCatalog().apply {
+            series["quality"] = dev.openhongguo.Series(
+                id = "quality", title = "清晰度测试", episodeCount = 1,
+                platform = dev.openhongguo.PlatformType.OUTER,
+            )
+            episodes["quality"] = episodes("quality", 1)
+            playbacks["qualitye1"] = dev.openhongguo.PlaybackResult(
+                playback = dev.openhongguo.Playback(
+                    episodeId = "qualitye1",
+                    streams = listOf(
+                        dev.openhongguo.Stream(definition = "1080p", url = "https://cdn/1080.mp4", codec = "h265"),
+                        dev.openhongguo.Stream(definition = "720p", url = "https://cdn/720.mp4", codec = "h265"),
+                    ),
+                ),
+            )
+        }
+        val video = FakeVideo()
+        val model = testModel(backgroundScope, catalog, video)
+        model.player.play("quality", 1)
+        runCurrent()
+        assertEquals(1080, model.player.quality)
+        video.reports(TimeControl.PLAYING)
+
+        video.listener?.failed("decoder failed", decoderFailure = true)
+        runCurrent()
+
+        assertEquals(720, model.player.quality)
+        assertEquals(1080, model.player.preferredQuality)
+        assertEquals(1080, model.session().quality)
+    }
+
     /** An episode the viewer had paused reopens paused, where they paused it. */
     @Test
     fun pausedEpisodeReopensPaused() = runTest {
