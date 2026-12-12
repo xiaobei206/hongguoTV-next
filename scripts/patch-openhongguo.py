@@ -233,6 +233,12 @@ replace_once(
 		if c.logger != nil && playback {""",
     """resp, err := c.transport.Do(ctx, req)
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, nil, err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, nil, ctxErr
+		}
 		if c.logger != nil {
 			c.logger.Printf("request transport_error method=%s endpoint=%s duration_ms=%d attempt=%d/%d %s",
 				method, transportDiagnosticEndpoint(req.URL), time.Since(started).Milliseconds(),
