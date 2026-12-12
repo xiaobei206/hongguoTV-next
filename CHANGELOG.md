@@ -1,3 +1,9 @@
+## v0.1.56 — openhongguo v1.1.0 SDK 升级（待目标电视实机验证）
+
+- Android TV Next 正式候选固定使用自有 openhongguo v1.1.0（源码 commit `a2f0299e02a2a7a83d2a70de2ba3cff377d3c9a9`）构建 AAR，替换 v1.0.8 固定源码基线。
+- 保留 TV Next 对 MiniReel 播放身份的独立策略、CENC/Range、Media3、SurfaceView 定向兼容、API 23 与 Universal 三 ABI。
+- CI 重新执行 SDK/mobile-core、Android 单测、Lint、JNI/ABI、签名证书与 SHA-256 验证；华为 NYHS-360A 等目标电视的 HEVC 首播、连续播放和切集仍需实机验收。
+
 ## v0.1.55 — 华为 Novatek 电视 SurfaceView 定向实验（待实机验证）
 
 - 针对已确认的 HUAWEI NYHS-360A / HWNYHS-360A、Novatek n82002、Android 12+ 设备，将视频输出从 TextureView 切换为 SurfaceView，验证是否能解决硬件 HEVC 解码失败。
