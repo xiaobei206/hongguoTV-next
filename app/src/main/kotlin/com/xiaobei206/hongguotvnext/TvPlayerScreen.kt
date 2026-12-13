@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +37,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -69,12 +72,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.xiaobei206.hongguotvnext.model.AppModel
+import com.xiaobei206.hongguotvnext.cast.TvDevice
+import com.xiaobei206.hongguotvnext.cast.TvDiscovery
+import com.xiaobei206.hongguotvnext.cast.TvHandoffClient
+import com.xiaobei206.hongguotvnext.cast.TvHandoffPayload
 import com.xiaobei206.hongguotvnext.model.Player
 import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.TimeControl
 import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
 import com.xiaobei206.hongguotvnext.playback.MediaCodecQueueingPolicy
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 private val PlayerHudAccent = Color(0xFFF0B65A)
@@ -94,6 +102,8 @@ private val PlayerHudMuted = Color(0xFFA7B0BA)
 internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit, calibration: DisplayCalibration) {
     val player = model.player
     val context = LocalContext.current
+    val relayScope = rememberCoroutineScope()
+    val relayDiscovery = remember(context) { TvDiscovery(context) }
     val rootFocus = remember { FocusRequester() }
     val pauseFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
@@ -109,6 +119,10 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
     var hint by remember { mutableStateOf<String?>(null) }
     var hintKey by remember { mutableLongStateOf(0L) }
     var diagnosticsVisible by remember { mutableStateOf(false) }
+    var relayDialogVisible by remember { mutableStateOf(false) }
+    var relayDevices by remember { mutableStateOf(emptyList<TvDevice>()) }
+    var relayError by remember { mutableStateOf<String?>(null) }
+    var relaySendingDevice by remember { mutableStateOf<String?>(null) }
     var diagnosticSnapshot by remember { mutableStateOf(PlaybackDiagnostics.snapshot()) }
     var positionTick by remember { mutableLongStateOf(0L) }
     val positionTickForUi = positionTick
@@ -207,6 +221,71 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
             positionTick++
             delay(250L)
         }
+    }
+
+    DisposableEffect(relayDialogVisible, relayDiscovery) {
+        if (relayDialogVisible) {
+            relayDevices = emptyList()
+            relayError = null
+            relayDiscovery.start(
+                changed = { relayDevices = it },
+                failed = { relayError = it },
+            )
+        } else {
+            relayDiscovery.stop()
+        }
+        onDispose { relayDiscovery.stop() }
+    }
+
+    if (relayDialogVisible) {
+        AlertDialog(
+            onDismissRequest = { if (relaySendingDevice == null) relayDialogVisible = false },
+            title = { Text("接力到设备") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("选择附近已开启接力接收的手机，或另一台红果 TV。只传剧集、集数和进度。")
+                    if (relayError != null) Text(relayError!!, color = MaterialTheme.colorScheme.error)
+                    if (relayDevices.isEmpty() && relayError == null) Text("正在搜索局域网设备…")
+                    relayDevices.forEach { device ->
+                        TextButton(
+                            enabled = relaySendingDevice == null,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val seriesId = player.seriesID
+                                if (seriesId.isNullOrBlank() || player.number < 1) {
+                                    Toast.makeText(context, "当前没有可接力的剧集", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    relaySendingDevice = device.key
+                                    relayScope.launch {
+                                        try {
+                                            val seconds = player.video.position.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+                                            val payload = TvHandoffPayload(seriesId, player.number, (seconds * 1000.0).toLong())
+                                            val result = TvHandoffClient.send(device, payload)
+                                            Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                            if (result.accepted && !player.paused) player.togglePause()
+                                            relayDialogVisible = false
+                                        } catch (error: Exception) {
+                                            Toast.makeText(context, error.message ?: "设备接力失败", Toast.LENGTH_LONG).show()
+                                        } finally {
+                                            relaySendingDevice = null
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text("\${if (device.deviceType == "phone") "📱 手机" else "📺 电视"} · \${device.displayName}")
+                                if (device.detail.isNotBlank()) Text(device.detail, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    if (relaySendingDevice != null) Text("正在向目标设备发送接力任务…")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { if (relaySendingDevice == null) relayDialogVisible = false }) { Text("关闭") }
+            },
+        )
     }
 
     Box(
@@ -473,6 +552,11 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                                 onClick = { player.retryWithFreshDevice() }
                             )
                         }
+                        PlayerControlButton(
+                            label = "接力到设备",
+                            onFocused = { renewControlsTimeout() },
+                            onClick = { relayDialogVisible = true; renewControlsTimeout() }
+                        )
                         PlayerControlButton(
                             label = "退出播放",
                             onFocused = {},
