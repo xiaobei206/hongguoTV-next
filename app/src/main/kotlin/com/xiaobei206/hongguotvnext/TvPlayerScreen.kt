@@ -274,7 +274,8 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                             },
                         ) {
                             Column(Modifier.fillMaxWidth()) {
-                                Text("\${if (device.deviceType == "phone") "📱 手机" else "📺 电视"} · \${device.displayName}")
+                                val deviceKind = if (device.deviceType == "phone") "📱 手机" else "📺 电视"
+                                Text("$deviceKind · ${device.displayName}")
                                 if (device.detail.isNotBlank()) Text(device.detail, style = MaterialTheme.typography.bodySmall)
                             }
                         }
