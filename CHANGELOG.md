@@ -1,3 +1,10 @@
+## v0.1.57 — 手机与电视双向接力（protocol v1）
+
+- 电视播放器控制栏新增“接力到设备”，通过 mDNS 同时发现 `_hongguotv._tcp.` 电视和 `_kaixinguo-handoff._tcp.` 手机。
+- 选中目标后发送原有 protocol v1 播放任务（剧集 ID、集数、毫秒进度），回执校验仍检查 transferId 与目标 deviceId；确认接收后暂停本机播放。
+- 保留电视端既有 `_hongguotv._tcp.` 接收广播与手机→电视能力。视频地址和解密密钥不通过接力消息传输，接收端自行解析。
+- 版本升至 0.1.57 / versionCode 58。
+
 ## v0.1.56 — openhongguo v1.1.0 SDK 升级（待目标电视实机验证）
 
 - Android TV Next 正式候选固定使用自有 openhongguo v1.1.0（源码 commit `a2f0299e02a2a7a83d2a70de2ba3cff377d3c9a9`）构建 AAR，替换 v1.0.8 固定源码基线。
