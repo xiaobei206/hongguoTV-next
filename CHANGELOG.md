@@ -1,3 +1,10 @@
+## v0.1.58 — OpenHongGuo v1.1.3 明文视频 DRM 误判修复
+
+- 固定自有 OpenHongGuo SDK 到正式 v1.1.3（commit `1709879da9a20c520e66fc12aeaacadd3419011f`），CI 验证确切源码 SHA 后再应用 TV Next 专用补丁并构建 AAR。
+- 修复明文 video_tab 视频携带遗留 `gear_des_key` / `check_info` 字段而被误判为 DRM、最终因缺少内容密钥而无法起播的问题；保留真正加密媒体的 DRM/CENC 路径。
+- 保留 Android 6 / API 23、Media3/CENC、SurfaceView 定向兼容、三 ABI Universal APK、正式签名证书与 SHA-256 校验。
+- 版本升至 `0.1.58` / `versionCode 59`。CI 不代表所有目标电视的 HEVC 首播、切集和长时间播放已实机验收。
+
 ## v0.1.57 — 手机与电视双向接力（protocol v1）
 
 - 电视播放器控制栏新增“接力到设备”，通过 mDNS 同时发现 `_hongguotv._tcp.` 电视和 `_kaixinguo-handoff._tcp.` 手机。
