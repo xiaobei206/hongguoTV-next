@@ -26,11 +26,7 @@ data class TvDevice(
 ) {
     val key: String get() = "$deviceType:" + deviceId.ifBlank { serviceName }
     val detail: String
-        get() = listOf(
-            manufacturer.takeIf { it.isNotBlank() },
-            model.takeIf { it.isNotBlank() },
-            shortCode.takeIf { it.isNotBlank() }?.let { "编号 $it" },
-        ).filterNotNull().joinToString(" · ")
+        get() = RelayDeviceNames.detail(displayName, manufacturer, model, shortCode, deviceType == "phone")
 }
 
 data class TvHandoffPayload(
@@ -183,7 +179,10 @@ class TvDiscovery(context: Context) {
                             val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
                             val device = TvDevice(
                                 deviceId = deviceId,
-                                displayName = attribute(info, "label").ifBlank { info.serviceName },
+                                displayName = RelayDeviceNames.discoveredDisplayName(
+                                    attribute(info, "label"), attribute(info, "manufacturer"),
+                                    attribute(info, "model"), deviceType == "phone", info.serviceName,
+                                ),
                                 manufacturer = attribute(info, "manufacturer"),
                                 model = attribute(info, "model"),
                                 shortCode = attribute(info, "code"),
@@ -295,4 +294,58 @@ object TvHandoffClient {
                 runCatching { socket.close() }
             }
         }
+}
+
+
+/** Human-friendly peer names; the existing relay ID and short code remain unchanged. */
+private object RelayDeviceNames {
+    private val modelNames = mapOf(
+        "22041211AC" to "Redmi K50",
+        "22011211C" to "Redmi K50 Pro",
+        "21121210C" to "Redmi K50 Gaming",
+        "22081212C" to "Redmi K50 Ultra",
+        "23013RK75C" to "Redmi K60",
+        "22127RK46C" to "Redmi K60 Pro",
+        "22122RK93C" to "Redmi K60E",
+        "23078RKD5C" to "Redmi K60 Ultra",
+        "23113RKC6C" to "Redmi K70",
+        "23117RK66C" to "Redmi K70 Pro",
+        "2311DRK48C" to "Redmi K70E",
+        "2407FRK8EC" to "Redmi K70 Ultra",
+        "24117RK2CC" to "REDMI K80",
+        "24122RKC7C" to "REDMI K80 Pro",
+        "24127RK2CC" to "REDMI K80 Pro ALSC",
+        "25060RK16C" to "REDMI K80 Ultra",
+        "2510DRK44C" to "REDMI K90",
+        "25102RKBEC" to "REDMI K90 Pro Max",
+        "25102RK69C" to "REDMI K90 Pro Max ALSC",
+        "2604FRK1EC" to "REDMI K90 Max",
+    )
+
+    private fun mappedModel(value: String): String? {
+        val normalized = value.trim().uppercase(java.util.Locale.ROOT)
+        return modelNames[normalized] ?: modelNames[normalized.substringAfterLast(' ').trim()]
+    }
+
+    fun discoveredDisplayName(label: String, manufacturer: String, model: String, isPhone: Boolean, serviceName: String): String {
+        if (!isPhone) return label.trim().ifBlank { serviceName }
+        val cleanLabel = label.trim()
+        val generic = setOf("", "开心果 Android", "贝小果 Android", "贝小果 iOS", "贝小果 iOS 16.1", "iPhone/iPad", "Android 手机")
+        if (cleanLabel !in generic) return cleanLabel
+        return mappedModel(model)
+            ?: model.trim().takeIf { it.isNotBlank() && it !in generic }
+            ?: cleanLabel.takeIf { it.isNotBlank() }
+            ?: manufacturer.trim().takeIf { it.isNotBlank() }?.let { "$it 手机" }
+            ?: "手机"
+    }
+
+    fun detail(displayName: String, manufacturer: String, model: String, shortCode: String, isPhone: Boolean): String {
+        val code = shortCode.trim().takeIf { it.isNotEmpty() }?.let { "编号 $it" }
+        if (isPhone) return code.orEmpty()
+        return listOf(
+            manufacturer.trim().takeIf { it.isNotEmpty() },
+            model.trim().takeIf { it.isNotEmpty() && !it.equals(displayName, ignoreCase = true) },
+            code,
+        ).filterNotNull().joinToString(" · ")
+    }
 }
