@@ -429,6 +429,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // A handoff that loses the foreground must not keep the TCP client waiting for the playback timeout.
+        handoffGeneration++
         tvApp.handoffServer?.let { server ->
             server.listener = null
             server.setForeground(false)
