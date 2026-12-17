@@ -1,4 +1,4 @@
-## 当前正式版本：v0.1.60 · OpenHongGuo SDK v1.1.3
+## 当前正式版本：v0.1.61 · OpenHongGuo SDK v1.1.3
 
 - 固定自有 OpenHongGuo v1.1.3（commit `1709879da9a20c520e66fc12aeaacadd3419011f`），修复明文 video_tab 视频被旧 DRM 字段误判的问题。
 - 保留 TV Next 的 MiniReel 身份隔离、CENC/Range、Media3、API 23 及正式签名校验。真实电视解码与连续播放仍需目标设备验收。
