@@ -25,6 +25,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -331,6 +334,62 @@ class CatalogTest {
             "恢复播放后必须重启预热，而不是停在设置保存等待状态",
             player.prewarmStatus != "设置已保存，等待播放稳定",
         )
+    }
+
+    @Test
+    fun cancellingPrewarmForNextEpisodeDoesNotReleaseTheUriBeingPromotedToPlayback() = runTest {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        catalog.playable("1", 3)
+        val prepareStarted = CountDownLatch(1)
+        val prepareFinished = CountDownLatch(1)
+        val released = CopyOnWriteArrayList<String>()
+        var preparedUri: String? = null
+        val streams = object : Streams {
+            override fun register(sources: List<String>, key: ByteArray?): String =
+                "kaixinguo-stream://episode/legacy"
+
+            override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
+                val episode = cacheId.split("|").getOrNull(1).orEmpty()
+                return "kaixinguo-stream://episode/$episode"
+            }
+
+            override fun prepare(uri: String) {
+                if (!uri.endsWith("/1e2")) return
+                preparedUri = uri
+                prepareStarted.countDown()
+                try {
+                    while (true) Thread.sleep(1_000L)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw interrupted
+                } finally {
+                    prepareFinished.countDown()
+                }
+            }
+
+            override fun releaseMemory(uri: String) {
+                released += uri
+            }
+        }
+        val model = testModel(backgroundScope, catalog, video, streams = streams)
+        val player = model.player
+
+        player.play("1", 1)
+        runCurrent()
+        video.reports(TimeControl.PLAYING)
+        runCurrent()
+        assertTrue("预热应进入第 2 集的流准备阶段", prepareStarted.await(3, TimeUnit.SECONDS))
+        val targetUri = preparedUri ?: error("未记录预热 URI")
+
+        // Foreground intent is recorded before cancellation races with runInterruptible on IO.
+        player.play("1", 2)
+        runCurrent()
+        assertTrue("切集应中断第 2 集后台 prepare", prepareFinished.await(3, TimeUnit.SECONDS))
+        runCurrent()
+
+        assertEquals("1e2", video.loaded?.episodeId)
+        assertFalse("预热取消不得释放刚被前台播放接管的 URI", released.contains(targetUri))
     }
 
     @Test

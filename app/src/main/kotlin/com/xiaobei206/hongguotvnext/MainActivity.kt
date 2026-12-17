@@ -350,6 +350,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        // Trigger the application-scoped handoff waiter to reply immediately instead of waiting for socket timeout.
+        handoffGeneration++
+        super.onDestroy()
+    }
+
     private fun selectTab(next: TvTab) {
         when (next) {
             TvTab.DEVICE -> screen = TvScreen.DEVICE
@@ -906,6 +912,7 @@ private fun BrowseScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(15.dp)
                     ) {
+                        // Preserve hot-search board headings; the grouped branch is intentional, not dead code.
                         if (selectedTab == TvTab.SEARCH && submittedQuery.isBlank()) {
                             model.hot?.boards.orEmpty().filter { it.items.isNotEmpty() }.forEachIndexed { boardIndex, board ->
                                 item(key = "hot-board-$boardIndex", span = { GridItemSpan(maxLineSpan) }) {

@@ -914,14 +914,16 @@ class Player internal constructor(
                         try {
                             runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
                         } catch (e: CancellationException) {
-                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) {
-                                streams.releaseMemory(uri)
-                            }
+                            val promotedToForeground = preparingPrefetchUri == uri &&
+                                preparingPrefetchEpisodeId != null &&
+                                preparingPrefetchEpisodeId == foregroundTargetEpisodeId
+                            if (uri != activeStreamUri && !promotedToForeground) streams.releaseMemory(uri)
                             throw e
                         } catch (e: Exception) {
-                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) {
-                                streams.releaseMemory(uri)
-                            }
+                            val promotedToForeground = preparingPrefetchUri == uri &&
+                                preparingPrefetchEpisodeId != null &&
+                                preparingPrefetchEpisodeId == foregroundTargetEpisodeId
+                            if (uri != activeStreamUri && !promotedToForeground) streams.releaseMemory(uri)
                             debugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
                             continue
                         } finally {

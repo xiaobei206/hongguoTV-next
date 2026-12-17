@@ -142,7 +142,8 @@ fun testModel(
     video: FakeVideo = FakeVideo(),
     cache: File? = null,
     dir: File = tempDir(),
-): AppModel = AppModel(catalog, File(dir, "data"), cache ?: File(dir, "cache"), scope, video, Streams { _, _ -> "kaixinguo-stream://episode/test.mp4" })
+    streams: Streams = Streams { _, _ -> "kaixinguo-stream://episode/test.mp4" },
+): AppModel = AppModel(catalog, File(dir, "data"), cache ?: File(dir, "cache"), scope, video, streams)
 
 /** A series of n episodes in the catalog, each of which the server gives. */
 fun FakeCatalog.playable(id: String, n: Int) {
