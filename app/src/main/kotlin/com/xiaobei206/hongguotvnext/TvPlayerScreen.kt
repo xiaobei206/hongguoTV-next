@@ -20,13 +20,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -195,7 +196,7 @@ internal fun TvPlayerScreen(
 
     // A manual or automatic episode change opens the menu on a predictable control.
     LaunchedEffect(player.seriesID, player.number) {
-        if (player.state !is PlayerState.Failed) showMenu(500L)
+        if (player.state !is PlayerState.Failed && !relayDialogVisible) showMenu(500L)
     }
 
     LaunchedEffect(menuVisible, controlsFocused, timerKey, failure, relayDialogVisible) {
@@ -250,14 +251,25 @@ internal fun TvPlayerScreen(
             onDismissRequest = { if (relaySendingDevice == null) relayDialogVisible = false },
             title = { Text("接力到设备") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text("选择附近已开启接力接收的手机，或另一台红果 TV。只传剧集、集数和进度。")
                     if (relayError != null) Text(relayError!!, color = MaterialTheme.colorScheme.error)
                     if (relayDevices.isEmpty() && relayError == null) Text("正在搜索局域网设备…")
                     relayDevices.forEach { device ->
-                        TextButton(
+                        val deviceKind = if (device.deviceType == "phone") "📱 手机" else "📺 电视"
+                        val label = if (device.detail.isNotBlank()) {
+                            "$deviceKind · ${device.displayName}（${device.detail}）"
+                        } else {
+                            "$deviceKind · ${device.displayName}"
+                        }
+                        PlayerControlButton(
+                            label = label,
                             enabled = relaySendingDevice == null,
                             modifier = Modifier.fillMaxWidth(),
+                            onFocused = {},
                             onClick = {
                                 val seriesId = player.seriesID
                                 if (seriesId.isNullOrBlank() || player.number < 1) {
@@ -280,19 +292,18 @@ internal fun TvPlayerScreen(
                                     }
                                 }
                             },
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                val deviceKind = if (device.deviceType == "phone") "📱 手机" else "📺 电视"
-                                Text("$deviceKind · ${device.displayName}")
-                                if (device.detail.isNotBlank()) Text(device.detail, style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
+                        )
                     }
                     if (relaySendingDevice != null) Text("正在向目标设备发送接力任务…")
                 }
             },
             confirmButton = {
-                TextButton(onClick = { if (relaySendingDevice == null) relayDialogVisible = false }) { Text("关闭") }
+                PlayerControlButton(
+                    label = "关闭",
+                    enabled = relaySendingDevice == null,
+                    onFocused = {},
+                    onClick = { if (relaySendingDevice == null) relayDialogVisible = false },
+                )
             },
         )
     }
@@ -712,6 +723,7 @@ private fun PlayerControlButton(
     label: String,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
+    enabled: Boolean = true,
     onFocused: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -722,40 +734,42 @@ private fun PlayerControlButton(
             .height(46.dp)
             .onFocusChanged {
                 focused = it.isFocused
-                if (it.isFocused) onFocused()
+                if (it.isFocused && enabled) onFocused()
             }
-            .clickable(onClick = onClick)
-            .focusable(),
+            .clickable(enabled = enabled, onClick = onClick)
+            .focusable(enabled = enabled),
         contentAlignment = Alignment.Center
     ) {
         // Keep the player button's enlarged surface separate from its text layer.
         Surface(
             modifier = Modifier.matchParentSize().graphicsLayer {
-                if (focused) {
+                if (focused && enabled) {
                     scaleX = 1.0667f
                     scaleY = 1.0667f
                 }
-            }.shadow(if (focused) 5.dp else 0.dp, RoundedCornerShape(12.dp))
+            }.shadow(if (focused && enabled) 5.dp else 0.dp, RoundedCornerShape(12.dp))
                 .clip(RoundedCornerShape(12.dp)),
             color = when {
+                !enabled -> Color(0xFF2B343E)
                 focused -> PlayerHudAccent
                 primary -> Color(0xFF3C3024)
                 else -> PlayerHudControl
             },
             shape = RoundedCornerShape(12.dp),
-            border = if (focused) BorderStroke(1.dp, Color(0xFFFFD99A)) else BorderStroke(1.dp, PlayerHudControlBorder),
+            border = if (focused && enabled) BorderStroke(1.dp, Color(0xFFFFD99A)) else BorderStroke(1.dp, PlayerHudControlBorder),
             shadowElevation = 0.dp
         ) {}
         Box(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 5.dp), contentAlignment = Alignment.Center) {
             Text(
                 label,
                 color = when {
+                    !enabled -> PlayerHudMuted
                     focused -> Color(0xFF171A1E)
                     primary -> Color(0xFFF2CE9B)
                     else -> PlayerHudText
                 },
-                fontSize = if (focused) 16.sp else 15.sp,
-                fontWeight = if (focused) FontWeight.Medium
+                fontSize = if (focused && enabled) 16.sp else 15.sp,
+                fontWeight = if (focused && enabled) FontWeight.Medium
                     else if (primary) FontWeight.ExtraBold else FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
                 maxLines = 1,

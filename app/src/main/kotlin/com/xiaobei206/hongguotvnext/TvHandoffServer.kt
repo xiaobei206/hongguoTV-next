@@ -4,9 +4,11 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
+import com.xiaobei206.hongguotvnext.cast.BoundedLineTooLongException
+import com.xiaobei206.hongguotvnext.cast.readBoundedUtf8Line
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -324,7 +326,12 @@ class TvHandoffServer(context: Context) {
         socket.use { client ->
             try {
                 client.soTimeout = 5_000
-                val requestText = readRequest(client) ?: run {
+                val requestText = try {
+                    readBoundedUtf8Line(client.getInputStream(), MAX_REQUEST_BYTES)
+                } catch (_: BoundedLineTooLongException) {
+                    writeReply(client, TvHandoffReply("", false, "播放任务超过允许大小", deviceId))
+                    return
+                } ?: run {
                     writeReply(client, TvHandoffReply("", false, "请求为空", deviceId))
                     return
                 }
@@ -386,7 +393,7 @@ class TvHandoffServer(context: Context) {
 
     @Synchronized
     private fun rememberTransferOnce(transferId: String): Boolean {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val iterator = recentTransferIds.entries.iterator()
         while (iterator.hasNext()) {
             if (now - iterator.next().value >= 60_000L) iterator.remove()
@@ -401,18 +408,6 @@ class TvHandoffServer(context: Context) {
             } else break
         }
         return true
-    }
-
-    private fun readRequest(socket: Socket): String? {
-        val output = ByteArrayOutputStream()
-        val input = socket.getInputStream()
-        while (output.size() <= MAX_REQUEST_BYTES) {
-            val next = input.read()
-            if (next < 0 || next == 10) break
-            if (next != 13) output.write(next)
-        }
-        if (output.size() > MAX_REQUEST_BYTES) return null
-        return output.toByteArray().toString(Charsets.UTF_8).takeIf { it.isNotBlank() }
     }
 
     private fun parseRequest(text: String): TvHandoffRequest? = TvHandoffProtocol.parseRequest(text)

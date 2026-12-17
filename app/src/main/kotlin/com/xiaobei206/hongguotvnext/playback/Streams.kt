@@ -204,7 +204,9 @@ class StreamSource(
         if (count <= 0L) return 0L
         val alreadyCached = mediaCache.contiguousCachedBytes(cacheKey, 0L, count)
         if (alreadyCached >= count) return 0L
-        val source = sources[good.coerceIn(0, sources.lastIndex)]
+        val currentSources = sources
+        val sourceIndex = clampStreamSourceIndex(good, currentSources.size) ?: return 0L
+        val source = currentSources[sourceIndex]
         // Background prefetch is accounted by PlaybackMediaCache, not the foreground live graph.
         val ds = http.createDataSource()
         var offset = alreadyCached

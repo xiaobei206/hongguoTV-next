@@ -244,7 +244,7 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
                         devices.remove(entry.key, device)
                     }
                 }
-                if (generation == discoveryGeneration) publish()
+                if (generation == discoveryGeneration) publish(generation)
             }
 
             override fun onDiscoveryStopped(serviceType: String) = Unit
@@ -254,7 +254,7 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
                     discoveryListeners.remove(this)
                     return
                 }
-                onError?.invoke("无法搜索${if (deviceType == "phone") "手机" else "电视"}（错误 $errorCode）")
+                reportError(generation, "无法搜索${if (deviceType == "phone") "手机" else "电视"}（错误 $errorCode）")
                 runCatching { manager.stopServiceDiscovery(this) }
                 discoveryListeners.remove(this)
             }
@@ -269,7 +269,7 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
             manager.discoverServices(expectedServiceType, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (error: Exception) {
             discoveryListeners.remove(listener)
-            if (generation == discoveryGeneration) onError?.invoke(error.message ?: "无法启动局域网搜索")
+            if (generation == discoveryGeneration) reportError(generation, error.message ?: "无法启动局域网搜索")
         }
     }
 
@@ -343,7 +343,7 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
         device?.let {
             if (pending.generation == discoveryGeneration) {
                 devices[it.key] = it
-                publish()
+                publish(pending.generation)
             }
         }
     }
@@ -389,10 +389,21 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
         onError = null
     }
 
-    private fun publish() {
-        onChanged?.invoke(devices.values.sortedBy {
-            (if (it.deviceType == "phone") "0" else "1") + it.displayName.lowercase(Locale.ROOT)
-        })
+    /** Compose callbacks are always delivered on main, and obsolete discovery generations are ignored. */
+    private fun publish(generation: Long) {
+        mainHandler.post {
+            if (generation != discoveryGeneration) return@post
+            val snapshot = devices.values.sortedBy {
+                (if (it.deviceType == "phone") "0" else "1") + it.displayName.lowercase(Locale.ROOT)
+            }
+            onChanged?.invoke(snapshot)
+        }
+    }
+
+    private fun reportError(generation: Long, message: String) {
+        mainHandler.post {
+            if (generation == discoveryGeneration) onError?.invoke(message)
+        }
     }
 
     private fun attribute(info: NsdServiceInfo, key: String): String =
