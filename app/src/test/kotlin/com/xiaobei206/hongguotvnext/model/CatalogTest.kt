@@ -476,8 +476,17 @@ class CatalogTest {
         runCurrent()
         video.position = 85.0
         video.reports(TimeControl.PLAYING)
+        // The production path intentionally allows up to 8 seconds for season metadata.
+        // TestScope.delay is virtual, so advance it while allowing the IO preparation worker to run.
+        var attempts = 0
+        while ((preparedNext.count > 0L || video.queued.isEmpty()) && attempts < 100) {
+            runCurrent()
+            advanceTimeBy(100)
+            Thread.sleep(5)
+            attempts++
+        }
         runCurrent()
-        assertTrue("跨季下一集应等待并预热第 2 季第 1 集", preparedNext.await(3, TimeUnit.SECONDS))
+        assertEquals("跨季下一集应等待并预热第 2 季第 1 集", 0L, preparedNext.count)
         awaitQueueReady(video)
         return QueueFixture(catalog, video, model, released)
     }
