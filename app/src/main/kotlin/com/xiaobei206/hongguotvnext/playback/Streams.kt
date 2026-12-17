@@ -15,7 +15,48 @@ import com.xiaobei206.hongguotvnext.model.playbackDebugLog
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.util.UUID
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.Locale
+
+private val transientMediaQueryParameters = setOf(
+    "token", "access_token", "refresh_token", "signature", "sign", "sig",
+    "expires", "expire", "auth", "auth_key", "authorization", "credential",
+    "security-token", "hdnea", "__gda__",
+    "x-amz-signature", "x-amz-expires", "x-amz-credential", "x-amz-date", "x-amz-security-token",
+    "x-oss-signature", "x-oss-expires", "x-oss-credential", "x-oss-date", "x-oss-security-token",
+    "x-tos-signature", "x-tos-expires", "x-tos-credential", "x-tos-date", "x-tos-security-token",
+    "x-goog-signature", "x-goog-expires", "x-goog-credential", "x-goog-date", "x-goog-security-token",
+)
+
+/** Signed CDN tokens rotate independently from the encrypted file. Network URLs stay untouched. */
+internal fun canonicalMediaCacheKey(raw: String): String {
+    val withoutFragment = raw.substringBefore('#')
+    val queryAt = withoutFragment.indexOf('?')
+    if (queryAt < 0) return withoutFragment
+    val base = withoutFragment.substring(0, queryAt)
+    val query = withoutFragment.substring(queryAt + 1)
+    if (query.isEmpty()) return base
+    val parts = query.split('&')
+    val retained = parts.filterNot { component ->
+        val encodedName = component.substringBefore('=')
+        val decodedName = runCatching { URLDecoder.decode(encodedName, "UTF-8") }.getOrDefault(encodedName)
+        decodedName.lowercase(Locale.ROOT) in transientMediaQueryParameters
+    }
+    if (retained.size == parts.size) return withoutFragment
+    return if (retained.isEmpty()) base else "$base?${retained.joinToString("&")}"
+}
+
+private fun sha256Hex(bytes: ByteArray): String =
+    MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+/** Different CDN signatures reuse bytes only when both the canonical source set and content key match. */
+internal fun streamCacheIdentityDigest(canonicalSources: List<String>, key: ByteArray?): String {
+    val fingerprint = key?.let(::sha256Hex) ?: "clear"
+    val identity = canonicalSources.joinToString("\u0000") + "|key=" + fingerprint
+    return sha256Hex(identity.toByteArray(Charsets.UTF_8))
+}
 
 /**
  * StreamRegistry keeps the episodes' files the player may read, by the URI
@@ -26,13 +67,28 @@ class StreamRegistry(
     private val http: DataSource.Factory,
     private val mediaCache: PlaybackMediaCache,
 ) : Streams {
-    private val streams = LinkedHashMap<String, StreamSource>()
+    private val streams = LinkedHashMap<String, StreamSource>(16, 0.75f, true)
 
     override fun register(sources: List<String>, key: ByteArray?): String {
-        val uri = "$SCHEME://episode/${UUID.randomUUID()}.mp4"
+        require(sources.isNotEmpty()) { "没有可用的视频地址" }
+        val canonicalSources = sources.map(::canonicalMediaCacheKey)
+        val digest = streamCacheIdentityDigest(canonicalSources, key)
+        val uri = "$SCHEME://episode/$digest.mp4"
         synchronized(this) {
-            streams[uri] = StreamSource(sources, key, http, mediaCache, uri)
-            // Up to five upcoming streams plus active and recently used items.
+            val current = streams[uri]
+            if (current != null && current.canReuseCanonical(canonicalSources, key)) {
+                current.updateSources(sources)
+            } else {
+                if (current != null) mediaCache.releaseMemory(uri)
+                streams[uri] = StreamSource(
+                    initialSources = sources.toList(),
+                    canonicalSources = canonicalSources,
+                    key = key?.copyOf(),
+                    http = http,
+                    mediaCache = mediaCache,
+                    cacheKey = uri,
+                )
+            }
             while (streams.size > 12) {
                 val oldest = streams.keys.first()
                 streams.remove(oldest)
@@ -64,7 +120,8 @@ class StreamRegistry(
 
 /** One episode's raw bytes and CENC layout, keyed by its local playback URI in RAM. */
 class StreamSource(
-    val sources: List<String>,
+    initialSources: List<String>,
+    private val canonicalSources: List<String>,
     private val key: ByteArray?,
     private val http: DataSource.Factory,
     private val mediaCache: PlaybackMediaCache,
@@ -72,8 +129,27 @@ class StreamSource(
 ) {
     class File(val size: Long, val layout: Layout?)
 
+    @Volatile var sources: List<String> = initialSources.toList()
+        private set
     @Volatile var good = 0
     private var file: File? = null
+
+    @Synchronized
+    fun canReuseCanonical(nextCanonical: List<String>, nextKey: ByteArray?): Boolean {
+        if (canonicalSources != nextCanonical) return false
+        return when {
+            key == null -> nextKey == null
+            nextKey == null -> false
+            else -> key.contentEquals(nextKey)
+        }
+    }
+
+    @Synchronized
+    fun updateSources(nextSources: List<String>) {
+        if (nextSources.isEmpty()) return
+        sources = nextSources.toList()
+        good = good.coerceIn(0, sources.lastIndex)
+    }
 
     fun hasMemoryAt(position: Long): Boolean = mediaCache.hasMemoryAt(cacheKey, position)
     fun readMemory(position: Long, target: ByteArray, offset: Int, length: Int): Int =
@@ -87,7 +163,8 @@ class StreamSource(
     fun prepare(): File {
         file?.let { return it }
         var last = IOException("没有视频地址")
-        for ((i, source) in sources.withIndex()) {
+        val sourceList = sources
+        for ((i, source) in sourceList.withIndex()) {
             try {
                 val (head, total) = read(source, 0, 64L shl 10)
                 mediaCache.recordContentLength(source, total)
@@ -120,7 +197,8 @@ class StreamSource(
         val alreadyCached = mediaCache.contiguousCachedBytes(cacheKey, 0L, count)
         if (alreadyCached >= count) return 0L
         val source = sources[good.coerceIn(0, sources.lastIndex)]
-        val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
+        // Background prefetch is accounted by PlaybackMediaCache, not the foreground live graph.
+        val ds = http.createDataSource()
         var offset = alreadyCached
         var retainedTotal = 0L
         try {
@@ -148,7 +226,10 @@ class StreamSource(
     }
 
     private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long> {
-        val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
+        if (count <= 0L) throw IOException("无效的视频读取长度")
+        if (offset < 0L) throw IOException("无效的视频字节偏移")
+        // The header/CENC metadata fetch is prewarming work, not foreground playback telemetry.
+        val ds = http.createDataSource()
         try {
             ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count).build())
             val total = totalSize(ds.responseHeaders) ?: mediaCache.cachedContentLength(source)
