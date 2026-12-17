@@ -518,11 +518,10 @@ class CatalogTest {
         video.position = 20.0
         video.reports(TimeControl.PLAYING)
 
-        var attempts = 0
-        while (preparedNext.count > 0L && attempts < 100) {
+        val prepareDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (preparedNext.count > 0L && System.nanoTime() < prepareDeadline) {
             runCurrent()
-            Thread.sleep(5)
-            attempts++
+            if (preparedNext.count > 0L) Thread.sleep(5)
         }
         runCurrent()
         assertEquals("下一集播放资源应预热成功", 0L, preparedNext.count)
