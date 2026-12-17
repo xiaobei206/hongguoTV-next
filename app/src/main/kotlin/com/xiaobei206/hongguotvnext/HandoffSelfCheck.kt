@@ -163,7 +163,7 @@ internal object HandoffSelfCheck {
                         resolveErrors += "${next.deviceType}/${next.info.serviceName}:threw(${DebugCenter.errorTypeChain(e)})"
                         resolveInFlight = false
                         queuedOrResolving.remove(next.key)
-                        pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
+                        decrementPending(pendingResolves)
                         resolveSignal.release()
                     }
                 }
