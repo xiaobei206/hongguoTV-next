@@ -27,6 +27,19 @@ internal fun countSetBitsInRange(bits: BitSet, fromIndex: Int, toIndex: Int): In
     return total
 }
 
+/** Returns null when Android's memory callback is informational rather than a RAM trim request. */
+@Suppress("DEPRECATION")
+internal fun ramTrimTargetBytes(level: Int, allocatedBytes: Long): Long? = when (level) {
+    ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> null
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+    ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> allocatedBytes.coerceAtLeast(0L) / 2L
+    ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+    ComponentCallbacks2.TRIM_MEMORY_MODERATE -> allocatedBytes.coerceAtLeast(0L) / 4L
+    ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 0L
+    else -> if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0L else null
+}
+
 /** Bounded memory-only raw-media cache. Data stays at original byte offsets and is decrypted only on playback. */
 class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     companion object {
@@ -57,6 +70,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     private val appContext = context.applicationContext
     private val memoryLock = Any()
     private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32, 0.75f, true)
+    // Bounded priority tiers avoid scanning the full cache when evicting.
+    private val priorityBuckets = Array(11) { LinkedHashSet<ChunkKey>() }
+    private val chunkKeysByUri = HashMap<String, HashSet<ChunkKey>>()
     private val activeBands = HashMap<String, Long>()
     private val contentLengths = object : LinkedHashMap<String, Long>(MAX_CONTENT_LENGTH_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
@@ -89,7 +105,10 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     fun hasMemoryAt(uri: String, position: Long): Boolean = synchronized(memoryLock) {
         if (position < 0) return@synchronized false
-        chunks[ChunkKey(uri, position / CHUNK_BYTES)]?.valid?.get((position % CHUNK_BYTES).toInt()) == true
+        val key = ChunkKey(uri, position / CHUNK_BYTES)
+        val chunk = chunks[key] ?: return@synchronized false
+        touchChunkLocked(key, chunk)
+        chunk.valid.get((position % CHUNK_BYTES).toInt())
     }
 
     fun contiguousCachedBytes(uri: String, position: Long, maxBytes: Long): Long {
@@ -98,7 +117,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         synchronized(memoryLock) {
             var at = position
             while (copied < maxBytes) {
-                val chunk = chunks[ChunkKey(uri, at / CHUNK_BYTES)] ?: break
+                val key = ChunkKey(uri, at / CHUNK_BYTES)
+                val chunk = chunks[key] ?: break
+                touchChunkLocked(key, chunk)
                 val chunkOffset = (at % CHUNK_BYTES).toInt()
                 val nextGap = chunk.valid.nextClearBit(chunkOffset)
                 val count = minOf(maxBytes - copied, (nextGap - chunkOffset).toLong())
@@ -116,7 +137,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         synchronized(memoryLock) {
             var at = position
             while (copied < length) {
-                val chunk = chunks[ChunkKey(uri, at / CHUNK_BYTES)] ?: break
+                val key = ChunkKey(uri, at / CHUNK_BYTES)
+                val chunk = chunks[key] ?: break
+                touchChunkLocked(key, chunk)
                 val chunkOffset = (at % CHUNK_BYTES).toInt()
                 val nextGap = chunk.valid.nextClearBit(chunkOffset)
                 val count = minOf((length - copied).toLong(), (nextGap - chunkOffset).toLong()).toInt()
@@ -149,7 +172,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 val added = count - previousValid
                 chunk.validBytes += added
                 cachedBytes += added.toLong()
-                chunk.priority = maxOf(chunk.priority, priority)
+                touchChunkLocked(key, chunk)
                 copied += count
                 at += count
             }
@@ -158,16 +181,45 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     private fun getOrCreateChunkLocked(key: ChunkKey, priority: Int, budget: Long): RamChunk? {
-        chunks[key]?.let { it.priority = maxOf(it.priority, priority); return it }
+        val requestedPriority = priority.coerceIn(1, 10)
+        chunks[key]?.let { existing ->
+            val next = maxOf(existing.priority, requestedPriority)
+            if (next != existing.priority) moveChunkPriorityLocked(key, existing, next)
+            else touchChunkLocked(key, existing)
+            return existing
+        }
         val allocation = (CHUNK_BYTES + CHUNK_OVERHEAD_BYTES).toLong()
         if (allocation > budget) return null
         while (allocatedBytes + allocation > budget) {
-            val minimumPriority = chunks.values.minOfOrNull { it.priority } ?: return null
-            if (minimumPriority >= priority) return null
-            val victim = chunks.entries.firstOrNull { it.value.priority == minimumPriority } ?: return null
-            removeChunkLocked(victim.key)
+            val minimumPriority = (1..10).firstOrNull { priorityBuckets[it].isNotEmpty() } ?: return null
+            if (minimumPriority > requestedPriority) return null
+            val victim = priorityBuckets[minimumPriority].firstOrNull() ?: return null
+            removeChunkLocked(victim)
         }
-        return RamChunk(priority).also { chunks[key] = it; allocatedBytes += it.allocatedBytes }
+        val created = RamChunk(requestedPriority)
+        chunks[key] = created
+        priorityBuckets[requestedPriority].add(key)
+        chunkKeysByUri.getOrPut(key.uri) { HashSet() }.add(key)
+        allocatedBytes += created.allocatedBytes
+        return created
+    }
+
+    private fun touchChunkLocked(key: ChunkKey, chunk: RamChunk) {
+        val bucket = priorityBuckets[chunk.priority.coerceIn(1, 10)]
+        bucket.remove(key)
+        bucket.add(key)
+    }
+
+    private fun moveChunkPriorityLocked(key: ChunkKey, chunk: RamChunk, priority: Int) {
+        val next = priority.coerceIn(1, 10)
+        if (next == chunk.priority) {
+            touchChunkLocked(key, chunk)
+            return
+        }
+        priorityBuckets[chunk.priority.coerceIn(1, 10)].remove(key)
+        chunk.priority = next
+        priorityBuckets[next].remove(key)
+        priorityBuckets[next].add(key)
     }
 
     fun markActive(uri: String, position: Long) {
@@ -176,17 +228,23 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         synchronized(memoryLock) {
             if (activeBands[uri] == band) return
             activeBands[uri] = band
-            for ((key, chunk) in chunks) {
-                if (key.uri != uri) continue
+            val keys = chunkKeysByUri[uri] ?: return
+            for (key in keys) {
+                val chunk = chunks[key] ?: continue
                 val chunkStart = key.index * CHUNK_BYTES
-                chunk.priority = if (chunkStart + CHUNK_BYTES >= position - HOT_WINDOW_BYTES) PRIORITY_ACTIVE_HOT else PRIORITY_ACTIVE_COLD
+                val next = if (chunkStart + CHUNK_BYTES >= position - HOT_WINDOW_BYTES) {
+                    PRIORITY_ACTIVE_HOT
+                } else {
+                    PRIORITY_ACTIVE_COLD
+                }
+                if (next != chunk.priority) moveChunkPriorityLocked(key, chunk, next)
             }
         }
     }
 
     fun releaseMemory(uri: String) {
         synchronized(memoryLock) {
-            chunks.keys.filter { it.uri == uri }.toList().forEach(::removeChunkLocked)
+            chunkKeysByUri[uri]?.toList().orEmpty().forEach(::removeChunkLocked)
             activeBands.remove(uri)
             contentLengths.remove(uri)
         }
@@ -194,6 +252,11 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     private fun removeChunkLocked(key: ChunkKey) {
         val removed = chunks.remove(key) ?: return
+        priorityBuckets[removed.priority.coerceIn(1, 10)].remove(key)
+        chunkKeysByUri[key.uri]?.let { keys ->
+            keys.remove(key)
+            if (keys.isEmpty()) chunkKeysByUri.remove(key.uri)
+        }
         allocatedBytes = (allocatedBytes - removed.allocatedBytes).coerceAtLeast(0L)
         cachedBytes = (cachedBytes - removed.validBytes).coerceAtLeast(0L)
     }
@@ -228,9 +291,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     private fun trimMemoryLocked(targetAllocatedBytes: Long) {
         while (allocatedBytes > targetAllocatedBytes && chunks.isNotEmpty()) {
-            val minimumPriority = chunks.values.minOfOrNull { it.priority } ?: return
-            val victim = chunks.entries.firstOrNull { it.value.priority == minimumPriority } ?: return
-            removeChunkLocked(victim.key)
+            val minimumPriority = (1..10).firstOrNull { priorityBuckets[it].isNotEmpty() } ?: return
+            val victim = priorityBuckets[minimumPriority].firstOrNull() ?: return
+            removeChunkLocked(victim)
         }
     }
 
@@ -256,10 +319,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     override fun onTrimMemory(level: Int) {
-        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
         synchronized(memoryLock) {
             lastPhysicalCheckAtMs = -1L
-            val target = if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) 0L else allocatedBytes / 2L
+            val target = ramTrimTargetBytes(level, allocatedBytes) ?: return
             trimMemoryLocked(target)
         }
     }

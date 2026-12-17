@@ -3,6 +3,8 @@ package com.xiaobei206.hongguotvnext.cast
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,6 +14,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class TvDevice(
     val deviceId: String,
@@ -138,6 +141,7 @@ class TvDiscovery(context: Context) {
         const val SERVICE_TYPE = "_hongguotv._tcp."
         const val PHONE_SERVICE_TYPE = "_kaixinguo-handoff._tcp."
         private const val TAG = "KxgTvDiscovery"
+        internal const val RESOLVE_TIMEOUT_MS = 4_000L
     }
 
     private val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
@@ -145,35 +149,66 @@ class TvDiscovery(context: Context) {
     // Keep service type in the key because Android phones and TVs can reuse a service instance name.
     private val resolving = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val discoveryListeners = java.util.concurrent.CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val resolveTimeoutTasks = ConcurrentHashMap<String, Runnable>()
+    private val resolveCompletions = ConcurrentHashMap<String, AtomicBoolean>()
+    @Volatile private var discoveryGeneration = 0L
     @Volatile private var onChanged: ((List<TvDevice>) -> Unit)? = null
     @Volatile private var onError: ((String) -> Unit)? = null
 
     fun start(changed: (List<TvDevice>) -> Unit, failed: (String) -> Unit) {
         stop()
+        val generation = discoveryGeneration
         devices.clear()
         resolving.clear()
         onChanged = changed
         onError = failed
-        startType(SERVICE_TYPE, "tv")
-        startType(PHONE_SERVICE_TYPE, "phone")
+        startType(SERVICE_TYPE, "tv", generation)
+        startType(PHONE_SERVICE_TYPE, "phone", generation)
     }
 
-    private fun startType(expectedServiceType: String, deviceType: String) {
+    private fun startType(expectedServiceType: String, deviceType: String, generation: Long) {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (generation != discoveryGeneration) return
                 if (!serviceInfo.serviceType.trimEnd('.').equals(expectedServiceType.trimEnd('.'), ignoreCase = true)) return
                 val resolveKey = "$deviceType|${serviceInfo.serviceName}"
                 if (!resolving.add(resolveKey)) return
+                val completed = AtomicBoolean(false)
+                resolveCompletions[resolveKey] = completed
+                lateinit var timeoutTask: Runnable
+                timeoutTask = Runnable {
+                    if (completed.compareAndSet(false, true)) {
+                        resolveTimeoutTasks.remove(resolveKey, timeoutTask)
+                        resolveCompletions.remove(resolveKey, completed)
+                        if (generation == discoveryGeneration) {
+                            resolving.remove(resolveKey)
+                            Log.w(TAG, "Resolve timed out: ${serviceInfo.serviceName}")
+                        }
+                    }
+                }
+                resolveTimeoutTasks[resolveKey] = timeoutTask
+                mainHandler.postDelayed(timeoutTask, RESOLVE_TIMEOUT_MS)
                 try {
                     manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                            if (!completed.compareAndSet(false, true)) return
+                            mainHandler.removeCallbacks(timeoutTask)
+                            resolveTimeoutTasks.remove(resolveKey, timeoutTask)
+                            resolveCompletions.remove(resolveKey, completed)
+                            if (generation != discoveryGeneration) return
                             resolving.remove(resolveKey)
                             Log.d(TAG, "Resolve failed: ${info.serviceName} ($errorCode)")
                         }
 
                         override fun onServiceResolved(info: NsdServiceInfo) {
+                            if (!completed.compareAndSet(false, true)) return
+                            mainHandler.removeCallbacks(timeoutTask)
+                            resolveTimeoutTasks.remove(resolveKey, timeoutTask)
+                            resolveCompletions.remove(resolveKey, completed)
+                            if (generation != discoveryGeneration) return
                             resolving.remove(resolveKey)
                             val host = info.host?.hostAddress ?: return
                             val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
@@ -196,20 +231,35 @@ class TvDiscovery(context: Context) {
                         }
                     })
                 } catch (e: Exception) {
-                    resolving.remove(resolveKey)
-                    Log.w(TAG, "Unable to resolve ${serviceInfo.serviceName}", e)
+                    if (completed.compareAndSet(false, true)) {
+                        mainHandler.removeCallbacks(timeoutTask)
+                        resolveTimeoutTasks.remove(resolveKey, timeoutTask)
+                        resolveCompletions.remove(resolveKey, completed)
+                        if (generation == discoveryGeneration) {
+                            resolving.remove(resolveKey)
+                            Log.w(TAG, "Unable to resolve ${serviceInfo.serviceName}", e)
+                        }
+                    }
                 }
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (generation != discoveryGeneration) return
+                val resolveKey = "$deviceType|${serviceInfo.serviceName}"
+                resolveCompletions.remove(resolveKey)?.set(true)
+                resolveTimeoutTasks.remove(resolveKey)?.let(mainHandler::removeCallbacks)
                 devices.entries.removeIf { it.value.serviceName == serviceInfo.serviceName && it.value.deviceType == deviceType }
-                resolving.remove("$deviceType|${serviceInfo.serviceName}")
-                publish()
+                resolving.remove(resolveKey)
+                if (generation == discoveryGeneration) publish()
             }
 
             override fun onDiscoveryStopped(serviceType: String) = Unit
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                if (generation != discoveryGeneration) {
+                    discoveryListeners.remove(this)
+                    return
+                }
                 onError?.invoke("无法搜索${if (deviceType == "phone") "手机" else "电视"}（错误 $errorCode）")
                 runCatching { manager.stopServiceDiscovery(this) }
                 discoveryListeners.remove(this)
@@ -225,15 +275,22 @@ class TvDiscovery(context: Context) {
             manager.discoverServices(expectedServiceType, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
             discoveryListeners.remove(listener)
-            onError?.invoke(e.message ?: "无法启动局域网搜索")
+            if (generation == discoveryGeneration) onError?.invoke(e.message ?: "无法启动局域网搜索")
         }
     }
 
     fun stop() {
+        discoveryGeneration++
+        resolveCompletions.values.forEach { it.set(true) }
+        resolveCompletions.clear()
+        resolveTimeoutTasks.values.forEach(mainHandler::removeCallbacks)
+        resolveTimeoutTasks.clear()
         val listeners = discoveryListeners.toList()
         discoveryListeners.clear()
         listeners.forEach { listener -> runCatching { manager.stopServiceDiscovery(listener) } }
         resolving.clear()
+        onChanged = null
+        onError = null
     }
 
     private fun publish() {

@@ -78,6 +78,18 @@ class AppModel(
     /** The episode the last launch left the player on, until the launch's first window reopens it. */
     private var lastPlayer by mutableStateOf(lastSession.player)
 
+    // Must be initialized before init reads the cached recommendations.
+    private val homeCache = JSONFile<List<Card>>(
+        File(cacheDir, "home.json"),
+        encode = { cards ->
+            JSONArray().apply { cards.take(48).forEach { put(it.toJson()) } }.toString()
+        },
+        decode = { text ->
+            val array = JSONArray(text)
+            (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(Card::fromJson) }
+        },
+    )
+
     init {
         // Last launch's recommendations show at once; fresh ones join them.
         val cached = loadHomeCache()
@@ -283,29 +295,15 @@ class AppModel(
     /** The first page of recommendations, so the next launch shows them at once. */
     internal val homeCacheFile: File get() = File(cacheDir, "home.json")
 
-    internal fun loadHomeCache(): List<Card> = try {
-        val a = JSONArray(homeCacheFile.readText())
-        (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(Card::fromJson) }
-    } catch (e: Exception) {
-        emptyList()
-    }
+    internal fun loadHomeCache(): List<Card> = homeCache.load().orEmpty()
 
     internal fun writeHomeCache(cards: List<Card>) {
-        try {
-            val a = JSONArray()
-            cards.take(48).forEach { a.put(it.toJson()) }
-            cacheDir.mkdirs()
-            val tmp = File(cacheDir, "home.json.tmp")
-            tmp.writeText(a.toString())
-            tmp.renameTo(homeCacheFile)
-        } catch (e: Exception) {
-            debugLog { "home cache: $e" }
-        }
+        homeCache.save(cards.take(48))
+        homeCache.flush()
     }
 
     private fun saveHomeCache(cards: List<Card>) {
-        val snapshot = cards.take(48)
-        scope.launch(Dispatchers.IO) { writeHomeCache(snapshot) }
+        homeCache.save(cards.take(48))
     }
 
     // MARK: - Series

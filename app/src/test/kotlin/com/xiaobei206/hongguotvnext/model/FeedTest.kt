@@ -1,5 +1,6 @@
 package com.xiaobei206.hongguotvnext.model
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -34,6 +35,34 @@ class FeedTest {
         assertEquals(2, calls)
         assertEquals(1, feed.cards.size)
         assertFalse("A page without new card IDs must stop automatic pagination", feed.more)
+    }
+
+    @Test
+    fun cancelledInitialLoadCanBeRetriedWhenFeedIsStillEmpty() = runTest {
+        var calls = 0
+        val blocked = CompletableDeferred<FeedPage>()
+        val expected = Card(id = "after-cancel", title = "Recovered")
+        val feed = Feed(this) {
+            calls++
+            if (calls == 1) blocked.await() else FeedPage(listOf(expected), more = false)
+        }
+
+        feed.loadMore()
+        runCurrent()
+        assertTrue(feed.started)
+        assertTrue(feed.loading)
+
+        feed.cancelPending()
+        runCurrent()
+        assertFalse(feed.started)
+        assertFalse(feed.loading)
+        assertTrue(feed.cards.isEmpty())
+
+        feed.loadMore()
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals(listOf(expected.id), feed.cards.map { it.id })
+        assertTrue(feed.started)
     }
 
     @Test
