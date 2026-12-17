@@ -726,7 +726,7 @@ class TvDiscovery(
             val dev = entry.value
             val sameCategory = if (discoveredCategory == "tv") dev.isTv else !dev.isTv
             if (dev.serviceName == serviceName && sameCategory) {
-                devices.remove(entry.key, dev)
+                if (devices[entry.key] === dev) devices.remove(entry.key)
             }
         }
     }

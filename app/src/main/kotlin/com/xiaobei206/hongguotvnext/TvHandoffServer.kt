@@ -617,6 +617,7 @@ class TvHandoffServer(context: Context) {
 object TvHandoffProtocol {
     const val PROTOCOL_VERSION = 1
     const val MAX_REQUEST_BYTES = 8_192
+    const val MAX_POSITION_MS = 7L * 24L * 60L * 60L * 1000L
 
     fun parseDeviceInfoRequest(text: String): TvHandoffDeviceInfoRequest? {
         if (text.toByteArray(Charsets.UTF_8).size > MAX_REQUEST_BYTES) return null
@@ -661,7 +662,7 @@ object TvHandoffProtocol {
             val episode = json.optInt("episode")
             val position = json.optLong("positionMs", 0L)
             if (transferId.length !in 1..80 || seriesId.isBlank() || seriesId.length > 256) return null
-            if (episode !in 1..100_000 || position !in 0L..86_400_000L) return null
+            if (episode !in 1..100_000 || position !in 0L..MAX_POSITION_MS) return null
             TvHandoffRequest(
                 transferId = transferId,
                 targetDeviceId = target,

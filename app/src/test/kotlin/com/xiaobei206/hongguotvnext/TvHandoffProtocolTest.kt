@@ -42,6 +42,7 @@ class TvHandoffProtocolTest {
         assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("protocol", 2).toString()))
         assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("episode", 0).toString()))
         assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("positionMs", -1).toString()))
+        assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("positionMs", TvHandoffProtocol.MAX_POSITION_MS + 1L).toString()))
         assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("seriesId", "x".repeat(257)).toString()))
     }
 
