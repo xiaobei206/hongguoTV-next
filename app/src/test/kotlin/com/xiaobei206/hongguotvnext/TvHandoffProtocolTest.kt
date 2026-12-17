@@ -61,4 +61,71 @@ class TvHandoffProtocolTest {
         assertEquals("tv-abc", json.getString("deviceId"))
         assertFalse(json.has("secret"))
     }
+
+
+    @Test
+    fun encodesAndParsesUnifiedDeviceInfoAndEnrichedPlayAck() {
+        val infoReq = JSONObject()
+            .put("protocol", 1)
+            .put("type", "device_info")
+            .put("transferId", "probe-42")
+            .toString()
+        assertEquals("probe-42", TvHandoffProtocol.parseDeviceInfoRequest(infoReq)?.transferId)
+
+        val infoLine = TvHandoffProtocol.encodeDeviceInfoReply(
+            TvHandoffDeviceInfoReply(
+                transferId = "probe-42",
+                accepted = true,
+                deviceId = "tv-uuid-1",
+                displayName = "客厅电视",
+                manufacturer = "TCL",
+                model = "75T8G",
+                shortCode = "2585",
+            ),
+        )
+        val parsedInfo = com.xiaobei206.hongguotvnext.cast.parseDeviceInfoReply(infoLine.trim(), "probe-42")
+        assertEquals("tv-uuid-1", parsedInfo.deviceId)
+        assertEquals("客厅电视", parsedInfo.displayName)
+        assertEquals("2585", parsedInfo.shortCode)
+        assertEquals("tv", parsedInfo.deviceType)
+        assertEquals("红果 TV Next", parsedInfo.appName)
+        assertFalse(parsedInfo.legacyReply)
+
+        val enrichedPlay = JSONObject()
+            .put("protocol", 1)
+            .put("type", "play")
+            .put("transferId", "tx-99")
+            .put("targetDeviceId", "tv-uuid-1")
+            .put("seriesId", "s-88")
+            .put("seriesTitle", "测试短剧")
+            .put("episode", 5)
+            .put("positionMs", 83_000L)
+            .put("senderName", "REDMI K80 Pro")
+            .put("senderDeviceType", "phone")
+            .toString()
+        val parsedPlay = TvHandoffProtocol.parseRequest(enrichedPlay)
+        assertEquals("测试短剧", parsedPlay?.seriesTitle)
+        assertEquals("REDMI K80 Pro", parsedPlay?.senderName)
+        assertEquals("phone", parsedPlay?.senderDeviceType)
+
+        val ackLine = TvHandoffProtocol.encodeReply(
+            TvHandoffReply(
+                transferId = "tx-99",
+                accepted = true,
+                message = "客厅电视 已开始播放《测试短剧》第 5 集 (01:23)",
+                deviceId = "tv-uuid-1",
+                state = "playing",
+                displayName = "客厅电视",
+                seriesId = "s-88",
+                seriesTitle = "测试短剧",
+                episode = 5,
+                positionMs = 83_000L,
+            ),
+        )
+        val ackJson = JSONObject(ackLine.trim())
+        assertEquals("play_ack", ackJson.getString("type"))
+        assertEquals("playing", ackJson.getString("state"))
+        assertEquals("测试短剧", ackJson.getString("seriesTitle"))
+        assertEquals(83_000L, ackJson.getLong("positionMs"))
+    }
 }

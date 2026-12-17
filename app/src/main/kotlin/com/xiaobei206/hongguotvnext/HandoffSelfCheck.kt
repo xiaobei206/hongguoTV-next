@@ -314,7 +314,7 @@ internal object HandoffSelfCheck {
             if (resolveErrors.isNotEmpty()) {
                 appendLine("mDNS 解析异常: ${resolveErrors.joinToString("; ")}")
             }
-            append("说明: TCP 探测仅完成三次握手后立即断开，不会向对端发送播放指令。")
+            append("说明: TCP 探测仅发送无副作用的 device_info 查询并立即断开，不会向对端发送播放指令。")
         }.trim()
 
         DebugCenter.record(
@@ -357,19 +357,21 @@ internal object HandoffSelfCheck {
 
     private fun probeTcp(host: String, port: Int): String {
         val started = SystemClock.elapsedRealtime()
-        val socket = Socket()
         return try {
-            socket.connect(InetSocketAddress(host, port), TCP_PROBE_TIMEOUT_MS)
+            val info = com.xiaobei206.hongguotvnext.cast.queryPeerDeviceInfo(host, port)
             val rtt = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
-            "reachable(${rtt}ms)"
+            if (info.legacyReply) {
+                "reachable(${rtt}ms, device_info=legacy, fp=${DebugCenter.shortFingerprint(info.deviceId)})"
+            } else {
+                val label = info.displayName.ifBlank { info.model.ifBlank { "unknown" } }
+                val app = info.appName.ifBlank { "unknown" }
+                "reachable(${rtt}ms, device_info_ok, label=$label, app=$app, type=${info.deviceType.ifBlank { "?" }}, fp=${DebugCenter.shortFingerprint(info.deviceId)})"
+            }
         } catch (e: Exception) {
             val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(0L)
             "failed(${elapsed}ms, ${DebugCenter.errorTypeChain(e)})"
-        } finally {
-            runCatching { socket.close() }
         }
     }
-
     private fun attribute(info: NsdServiceInfo, key: String): String =
         runCatching { info.attributes[key]?.toString(Charsets.UTF_8).orEmpty() }.getOrDefault("").trim()
 }

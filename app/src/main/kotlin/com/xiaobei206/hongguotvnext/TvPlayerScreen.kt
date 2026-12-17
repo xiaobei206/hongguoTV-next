@@ -108,6 +108,7 @@ internal fun TvPlayerScreen(
     calibration: DisplayCalibration,
     selfDeviceId: String? = null,
     selfServiceName: String? = null,
+    selfDisplayName: String? = null,
 ) {
     val player = model.player
     val context = LocalContext.current
@@ -134,6 +135,11 @@ internal fun TvPlayerScreen(
     var relayDevices by remember { mutableStateOf(emptyList<TvDevice>()) }
     var relayErrors by remember { mutableStateOf(emptyList<String>()) }
     var relaySendingDevice by remember { mutableStateOf<String?>(null) }
+    var relaySendingDevice by remember { mutableStateOf<String?>(null) }
+    var relaySendError by remember { mutableStateOf<String?>(null) }
+    var relayScanNonce by remember { mutableLongStateOf(0L) }
+    var relayEchoBanner by remember { mutableStateOf<String?>(null) }
+    var relayEchoKey by remember { mutableLongStateOf(0L) }
     var positionTick by remember { mutableLongStateOf(0L) }
     val positionTickForUi = positionTick
     val failure = player.state as? PlayerState.Failed
@@ -219,6 +225,12 @@ internal fun TvPlayerScreen(
         hint = null
     }
 
+    LaunchedEffect(relayEchoKey) {
+        if (relayEchoBanner == null) return@LaunchedEffect
+        delay(4_500L)
+        relayEchoBanner = null
+    }
+
     DisposableEffect(diagnosticsVisible) {
         PlaybackDiagnostics.setRealtimeEnabled(diagnosticsVisible)
         onDispose { PlaybackDiagnostics.setRealtimeEnabled(false) }
@@ -232,61 +244,34 @@ internal fun TvPlayerScreen(
         }
     }
 
-    DisposableEffect(relayDialogVisible, relayDiscovery) {
+    DisposableEffect(relayDialogVisible, relayDiscovery, relayScanNonce) {
         if (relayDialogVisible) {
-            relayDevices = emptyList()
-            relayErrors = emptyList()
-            DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: opened series=${player.seriesID.orEmpty()} ep=${player.number}")
-            relayDiscovery.start(
-                changed = { found ->
-                    relayDevices = found
-                    // Clear an error only when devices of the matching kind have now been found.
-                    val hasPhone = found.any { it.deviceType == "phone" }
-                    val hasTv = found.any { it.deviceType == "tv" }
-                    relayErrors = relayErrors.filterNot { msg ->
-                        (hasPhone && msg.contains("手机")) || (hasTv && msg.contains("电视"))
-                    }
-                    DebugCenter.record(
-                        DebugCategory.APP_DATA,
-                        "接力弹窗: devices_updated total=${found.size} phones=${found.count { it.deviceType == "phone" }} tvs=${found.count { it.deviceType == "tv" }}",
-                    )
-                },
-                failed = { error ->
-                    if (error !in relayErrors) relayErrors = relayErrors + error
-                    DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: discovery_error=$error")
-                },
-            )
-        } else {
-            relayDiscovery.stop()
-        }
-        onDispose {
-            if (relayDialogVisible) {
-                DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: closed")
-            }
-            relayDiscovery.stop()
-        }
-    }
-
-    if (relayDialogVisible) {
         AlertDialog(
             onDismissRequest = { if (relaySendingDevice == null) relayDialogVisible = false },
             title = { Text("接力到设备") },
             text = {
                 Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("选择附近已开启接力接收的手机，或另一台红果 TV。只传剧集、集数和进度。")
+                    Text("选择附近已开启接力接收的手机/平板，或另一台红果 TV。只传剧集、集数和进度。")
                     relayErrors.forEach { err ->
                         Text(err, color = MaterialTheme.colorScheme.error)
                     }
-                    if (relayDevices.isEmpty() && relayErrors.isEmpty()) Text("正在搜索局域网设备…")
+                    relaySendError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (relayDevices.isEmpty() && relayErrors.isEmpty()) Text("正在搜索局域网设备并读取机型…")
                     relayDevices.forEach { device ->
-                        val deviceKind = if (device.deviceType == "phone") "📱 手机" else "📺 电视"
+                        val icon = when (device.deviceType.lowercase(Locale.ROOT)) {
+                            "tv" -> "📺"
+                            "tablet" -> "📲"
+                            else -> "📱"
+                        }
                         val label = if (device.detail.isNotBlank()) {
-                            "$deviceKind · ${device.displayName}（${device.detail}）"
+                            "$icon ${device.displayName}（${device.detail}）"
                         } else {
-                            "$deviceKind · ${device.displayName}"
+                            "$icon ${device.displayName}"
                         }
                         PlayerControlButton(
                             label = label,
@@ -299,8 +284,21 @@ internal fun TvPlayerScreen(
                                     Toast.makeText(context, "当前没有可接力的剧集", Toast.LENGTH_SHORT).show()
                                 } else {
                                     relaySendingDevice = device.key
+                                    relaySendError = null
                                     val seconds = player.video.position.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-                                    val payload = TvHandoffPayload(seriesId, player.number, (seconds * 1000.0).toLong())
+                                    val seriesTitle = player.page?.series?.title.orEmpty()
+                                        .ifBlank { model.history.get(seriesId)?.title.orEmpty() }
+                                    val payload = TvHandoffPayload(
+                                        seriesId = seriesId,
+                                        episode = player.number,
+                                        positionMs = (seconds * 1000.0).toLong(),
+                                        seriesTitle = seriesTitle,
+                                        senderName = selfDisplayName.orEmpty(),
+                                        senderDeviceId = selfDeviceId.orEmpty(),
+                                        senderDeviceType = "tv",
+                                    )
+                                    val resumeOnFailure = player.video.wantsToPlay && !player.paused
+                                    player.video.pause()
                                     DebugCenter.record(
                                         DebugCategory.APP_DATA,
                                         "接力弹窗: user_selected type=${device.deviceType} label=${device.displayName} host=${device.host} port=${device.port}",
@@ -308,20 +306,36 @@ internal fun TvPlayerScreen(
                                     model.scope.launch {
                                         try {
                                             val result = TvHandoffClient.send(device, payload)
+                                            val peerName = result.displayName.ifBlank { device.displayName }
+                                            val confirmedTitle = result.seriesTitle.ifBlank { seriesTitle }
                                             TvHandoffResultRecord.save(
                                                 context = applicationContext,
-                                                deviceName = device.displayName,
-                                                payload = payload,
+                                                deviceName = peerName,
+                                                payload = payload.copy(seriesTitle = confirmedTitle),
                                                 success = result.accepted,
                                                 outcomeUnknown = false,
                                                 message = result.message,
-                                                deviceType = device.deviceType,
+                                                deviceType = result.deviceType.ifBlank { device.deviceType },
                                                 host = device.host,
                                                 port = device.port,
+                                                direction = "outbound",
+                                                seriesTitle = confirmedTitle,
                                             )
-                                            Toast.makeText(applicationContext, result.message, Toast.LENGTH_LONG).show()
-                                            if (result.accepted && !player.paused) player.togglePause()
-                                            relayDialogVisible = false
+                                            if (result.accepted) {
+                                                val titleText = confirmedTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
+                                                val posText = if (result.positionMs > 0L) {
+                                                    " (${com.xiaobei206.hongguotvnext.cast.RelayDeviceNames.formatPositionMs(result.positionMs)})"
+                                                } else ""
+                                                val echoText = "✓ 已接力到 $peerName · ${titleText}第 ${result.episode} 集$posText"
+                                                relayEchoBanner = echoText
+                                                relayEchoKey++
+                                                Toast.makeText(applicationContext, result.message, Toast.LENGTH_LONG).show()
+                                                relayDialogVisible = false
+                                            } else {
+                                                if (resumeOnFailure) player.video.play()
+                                                relaySendError = result.message
+                                                Toast.makeText(applicationContext, result.message, Toast.LENGTH_LONG).show()
+                                            }
                                         } catch (error: Exception) {
                                             val outcomeUnknown = (error as? TvHandoffException)?.outcomeUnknown ?: false
                                             val errorTypes = DebugCenter.errorTypeChain(error.cause ?: error)
@@ -337,7 +351,11 @@ internal fun TvPlayerScreen(
                                                 host = device.host,
                                                 port = device.port,
                                                 errorTypes = errorTypes,
+                                                direction = "outbound",
+                                                seriesTitle = seriesTitle,
                                             )
+                                            if (!outcomeUnknown && resumeOnFailure) player.video.play()
+                                            relaySendError = message
                                             Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
                                         } finally {
                                             relaySendingDevice = null
@@ -347,20 +365,27 @@ internal fun TvPlayerScreen(
                             },
                         )
                     }
-                    if (relaySendingDevice != null) Text("正在向目标设备发送接力任务…")
+                    if (relaySendingDevice != null) Text("正在等待目标设备确认开始播放…")
                 }
             },
             confirmButton = {
-                PlayerControlButton(
-                    label = "关闭",
-                    enabled = relaySendingDevice == null,
-                    onFocused = {},
-                    onClick = { if (relaySendingDevice == null) relayDialogVisible = false },
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlayerControlButton(
+                        label = "重新搜索",
+                        enabled = relaySendingDevice == null,
+                        onFocused = {},
+                        onClick = { relayScanNonce++ },
+                    )
+                    PlayerControlButton(
+                        label = "关闭",
+                        enabled = relaySendingDevice == null,
+                        onFocused = {},
+                        onClick = { if (relaySendingDevice == null) relayDialogVisible = false },
+                    )
+                }
             },
         )
     }
-
     Box(
         Modifier.fillMaxSize()
             .background(Color.Black)
@@ -596,6 +621,23 @@ internal fun TvPlayerScreen(
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
                     color = Color.White,
                     fontSize = 25.sp
+                )
+            }
+        }
+
+        relayEchoBanner?.let { banner ->
+            Surface(
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 28.dp, start = 28.dp, end = 28.dp),
+                color = Color(0xF015202B),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(2.dp, PlayerHudAccent),
+            ) {
+                Text(
+                    banner,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                    color = PlayerHudText,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
                 )
             }
         }

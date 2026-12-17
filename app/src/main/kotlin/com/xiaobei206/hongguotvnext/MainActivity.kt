@@ -306,6 +306,7 @@ class MainActivity : ComponentActivity() {
                             calibration = displayCalibration,
                             selfDeviceId = tvApp.handoffServer?.deviceId,
                             selfServiceName = tvApp.handoffServer?.advertisedServiceName,
+                            selfDisplayName = tvApp.handoffServer?.displayName,
                         )
                     } else StartupProblem(tvApp.startupError)
                     TvScreen.DEVICE -> DeviceScreen(
@@ -547,6 +548,14 @@ class MainActivity : ComponentActivity() {
                         model.player.seriesID == request.seriesId &&
                         model.player.number == request.episode
                     val current = sameTarget && model.player.isPresented
+                    val resolvedTitle = model.player.page?.series?.title?.takeIf { it.isNotBlank() }
+                        ?: request.seriesTitle.ifBlank { model.history.get(request.seriesId)?.title.orEmpty() }
+                    val selfName = server?.displayName.orEmpty().ifBlank { "电视" }
+                    val titlePart = resolvedTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
+                    val posPart = if (request.positionMs > 0L) {
+                        " (${com.xiaobei206.hongguotvnext.cast.RelayDeviceNames.formatPositionMs(request.positionMs)})"
+                    } else ""
+
                     val result = when {
                         !sameTarget -> {
                             val message = if (backgroundAbortedHandoffToken == handoffToken) {
@@ -554,28 +563,45 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 "电视播放任务已被其他操作替代"
                             }
-                            TvHandoffReply(request.transferId, false, message, server?.deviceId.orEmpty())
+                            TvHandoffReply(
+                                request.transferId, false, message, server?.deviceId.orEmpty(),
+                                state = "cancelled", displayName = selfName,
+                            )
                         }
                         !current || state == PlayerState.Idle -> {
                             if (screen == TvScreen.PLAYER) screen = playerReturnScreen
                             TvHandoffReply(
-                                request.transferId, false, "电视已取消当前播放任务", server?.deviceId.orEmpty()
+                                request.transferId, false, "电视已取消当前播放任务", server?.deviceId.orEmpty(),
+                                state = "cancelled", displayName = selfName,
                             )
                         }
                         state == PlayerState.Playing -> TvHandoffReply(
-                            request.transferId, true, "电视已开始播放", server?.deviceId.orEmpty()
+                            transferId = request.transferId,
+                            accepted = true,
+                            message = "$selfName 已开始播放${titlePart}第 ${request.episode} 集$posPart",
+                            deviceId = server?.deviceId.orEmpty(),
+                            state = "playing",
+                            displayName = selfName,
+                            deviceType = "tv",
+                            seriesId = request.seriesId,
+                            seriesTitle = resolvedTitle,
+                            episode = request.episode,
+                            positionMs = request.positionMs,
                         )
                         state is PlayerState.Failed -> {
                             model.player.leave()
                             if (screen == TvScreen.PLAYER) screen = playerReturnScreen
-                            TvHandoffReply(request.transferId, false, state.message, server?.deviceId.orEmpty())
+                            TvHandoffReply(
+                                request.transferId, false, state.message, server?.deviceId.orEmpty(),
+                                state = "failed", displayName = selfName,
+                            )
                         }
                         else -> {
                             model.player.leave()
                             if (screen == TvScreen.PLAYER) screen = playerReturnScreen
                             TvHandoffReply(
-                                request.transferId, false, "电视加载视频超时",
-                                server?.deviceId.orEmpty()
+                                request.transferId, false, "电视加载视频超时", server?.deviceId.orEmpty(),
+                                state = "timeout", displayName = selfName,
                             )
                         }
                     }
@@ -585,10 +611,29 @@ class MainActivity : ComponentActivity() {
                         "接力执行: done handoff_seq=$handoffToken transfer_fp=$transferFp accepted=${result.accepted} " +
                             "elapsed_ms=$elapsedMs player_state=${state?.javaClass?.simpleName ?: "timeout"} message=${result.message}",
                     )
+                    com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord.save(
+                        context = applicationContext,
+                        deviceName = request.senderName.ifBlank { request.remoteHost.ifBlank { "手机" } },
+                        payload = com.xiaobei206.hongguotvnext.cast.TvHandoffPayload(
+                            seriesId = request.seriesId,
+                            episode = request.episode,
+                            positionMs = request.positionMs,
+                            seriesTitle = resolvedTitle,
+                        ),
+                        success = result.accepted,
+                        outcomeUnknown = false,
+                        message = result.message,
+                        deviceType = request.senderDeviceType.ifBlank { "phone" },
+                        host = request.remoteHost,
+                        direction = "inbound",
+                        seriesTitle = resolvedTitle,
+                    )
                     sendOnce(result)
+                    val senderPrefix = request.senderName.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
                     Toast.makeText(
                         applicationContext,
-                        if (result.accepted) "已接收手机接力播放" else "接力失败：${result.message}",
+                        if (result.accepted) "已接收${senderPrefix}接力：${titlePart}第 ${request.episode} 集$posPart"
+                        else "接力失败：${result.message}",
                         Toast.LENGTH_LONG
                     ).show()
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -1594,14 +1639,21 @@ private fun DeviceScreen(
 ) {
     val context = LocalContext.current
     var name by remember(server?.displayName) { mutableStateOf(server?.displayName.orEmpty()) }
+    val lastOutbound = remember(context) { com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord.load(context) }
+    val lastInbound = remember(context) { com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord.loadInbound(context) }
+
     Column(
-        Modifier.fillMaxSize().background(TvBackground).padding(36.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        Modifier.fillMaxSize().background(TvBackground).verticalScroll(rememberScrollState()).padding(36.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text("设备接力", fontSize = 34.sp, fontWeight = FontWeight.Bold)
-        Text("电视通过局域网服务发现与 TCP JSON 协议接收手机播放任务。", color = TvMuted, fontSize = 19.sp)
+        Text("支持红果 TV Next、开心果 Android 与后续贝小果 iOS 通过同一局域网通用协议互相接力播放。", color = TvMuted, fontSize = 18.sp)
         HandoffToggleRow(enabled, onEnabledChange, controlEnabled = server != null)
-        Text("设备编号：${server?.shortCode ?: "—"}", fontSize = 18.sp)
+        Text(
+            "设备编号：${server?.shortCode ?: "—"}  ·  设备型号：${server?.hardwareModel?.ifBlank { Build.MODEL } ?: Build.MODEL}",
+            fontSize = 17.sp,
+            color = TvText,
+        )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
                 value = name, onValueChange = { name = it }, label = { Text("电视显示名称") }, singleLine = true
@@ -1620,11 +1672,32 @@ private fun DeviceScreen(
                 }
             )
         }
+
+        if (lastOutbound != null || lastInbound != null) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = TvPanel,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, TvPanelRaised),
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("最近接力回显", fontSize = 19.sp, fontWeight = FontWeight.Bold, color = TvText)
+                    lastOutbound?.let { rec ->
+                        Text(rec.uiSummaryLine(), fontSize = 15.sp, color = TvText)
+                        if (rec.message.isNotBlank()) Text("回执：${rec.message}", fontSize = 13.sp, color = TvMuted)
+                    }
+                    lastInbound?.let { rec ->
+                        Text(rec.uiSummaryLine(), fontSize = 15.sp, color = TvText)
+                        if (rec.message.isNotBlank()) Text("回执：${rec.message}", fontSize = 13.sp, color = TvMuted)
+                    }
+                }
+            }
+        }
+
         TvActionButton("返回", onClick = onBack)
         Text("启用状态会保存；默认开启。为避免后台占用，只有应用在前台时才广播发现。", color = TvMuted, fontSize = 15.sp)
     }
 }
-
 @Composable
 private fun SettingsScreen(
     model: AppModel?,
