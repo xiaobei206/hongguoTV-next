@@ -225,8 +225,6 @@ class Player internal constructor(
     private var prefetchJob: Job? = null
     private var activeStreamUri: String? = null
     private var foregroundTargetEpisodeId: String? = null
-    private var preparingPrefetchEpisodeId: String? = null
-    private var preparingPrefetchUri: String? = null
     private var prewarmNeedsResume = false
     var prewarmStatus by mutableStateOf("待命")
         private set
@@ -909,28 +907,16 @@ class Player internal constructor(
                         val sources = mutableListOf(stream.url.trim())
                         if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
                         val uri = streams.register(sources, key, cacheId)
-                        preparingPrefetchEpisodeId = next.id
-                        preparingPrefetchUri = uri
                         try {
                             runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
                         } catch (e: CancellationException) {
-                            val promotedToForeground = preparingPrefetchUri == uri &&
-                                preparingPrefetchEpisodeId != null &&
-                                preparingPrefetchEpisodeId == foregroundTargetEpisodeId
-                            if (uri != activeStreamUri && !promotedToForeground) streams.releaseMemory(uri)
+                            // play() records its target before cancelling this job; a matching episode is being promoted.
+                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) streams.releaseMemory(uri)
                             throw e
                         } catch (e: Exception) {
-                            val promotedToForeground = preparingPrefetchUri == uri &&
-                                preparingPrefetchEpisodeId != null &&
-                                preparingPrefetchEpisodeId == foregroundTargetEpisodeId
-                            if (uri != activeStreamUri && !promotedToForeground) streams.releaseMemory(uri)
+                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) streams.releaseMemory(uri)
                             debugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
                             continue
-                        } finally {
-                            if (preparingPrefetchUri == uri) {
-                                preparingPrefetchEpisodeId = null
-                                preparingPrefetchUri = null
-                            }
                         }
                         PrefetchedStream(result, preferredQuality, cacheId, uri)
                     }
