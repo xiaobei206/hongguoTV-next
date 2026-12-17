@@ -578,7 +578,7 @@ private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) 
     for (k in 0 until n) {
         val itemSize = size(k).toLong()
         if (itemSize < 0L || itemSize > MAX_AUX_SIZE_BYTES || total > MAX_AUX_SIZE_BYTES - itemSize) {
-            throw CencException("cenc: sample aux data exceeds 64 MiB")
+            throw CencException("cenc: sample aux data exceeds 32 MiB")
         }
         total += itemSize
     }
