@@ -807,7 +807,7 @@ class Player internal constructor(
 
     private fun itemFailed(message: String, decoderFailure: Boolean = false) {
         if (episodeID.isEmpty()) return
-        debugLog { "player: $message" }
+        playbackDebugLog { "player: $message" }
 
         // Some TV firmware exposes a working HEVC decoder at 720p but fails
         // at 1080p. Before reducing resolution, retry an AVC/H.264 stream at
@@ -824,7 +824,7 @@ class Player internal constructor(
                 val saved = app.history.get(id)
                     ?.takeIf { it.episode == number && !it.finished }?.position ?: start
                 val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
-                debugLog {
+                playbackDebugLog {
                     "decoder failed at ${quality}p HEVC; retrying same-definition AVC/H.264 from ${resumeAt}s"
                 }
                 play(id, number, resumeAt.coerceAtLeast(0.0))
@@ -841,7 +841,7 @@ class Player internal constructor(
                 val saved = app.history.get(id)?.takeIf { it.episode == number && !it.finished }?.position ?: start
                 val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
                 decoderFallbackQuality = lower
-                debugLog {
+                playbackDebugLog {
                     "decoder failed at ${quality}p; same-definition AVC fallback unavailable or already failed; " +
                         "retrying at ${lower}p from ${resumeAt}s"
                 }
@@ -959,7 +959,7 @@ class Player internal constructor(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        debugLog { "prewarm resolve failed: " + e.javaClass.simpleName }
+                        playbackDebugLog { "prewarm resolve failed: " + e.javaClass.simpleName }
                         continue
                     }
                     if (!prewarmStillValid(sp, currentNumber, currentGen) || expired(result.playback)) break
@@ -993,7 +993,7 @@ class Player internal constructor(
                             throw e
                         } catch (e: Exception) {
                             if (uri != activeStreamUri && nextEpisode.id != foregroundTargetEpisodeId) streams.releaseMemory(uri)
-                            debugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
+                            playbackDebugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
                             continue
                         }
                         PrefetchedStream(result, preferredQuality, cacheId, uri)
@@ -1037,7 +1037,7 @@ class Player internal constructor(
                             config.prefetchTimingId == "near_end" &&
                             queueCandidateUri == item.second.uri
                         ) {
-                            debugLog { "prewarm body skipped: next episode is owned by the Media3 queue" }
+                            playbackDebugLog { "prewarm body skipped: next episode is owned by the Media3 queue" }
                             continue
                         }
                         val stats = streams.stats()
@@ -1053,11 +1053,11 @@ class Player internal constructor(
                             val retained = runInterruptible(Dispatchers.IO) {
                                 streams.prefetchMedia(item.second.uri, perEpisodeBudget, priority = PlaybackMediaCache.prefetchPriority(index))
                             }
-                            debugLog { "prewarm retained bytes=" + retained + "; flash cache disabled" }
+                            playbackDebugLog { "prewarm retained bytes=" + retained + "; flash cache disabled" }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            debugLog { "prewarm body failed: " + e.javaClass.simpleName }
+                            playbackDebugLog { "prewarm body failed: " + e.javaClass.simpleName }
                         }
                     }
                 }
@@ -1073,7 +1073,7 @@ class Player internal constructor(
                 throw e
             } catch (e: Exception) {
                 if (gen == currentGen && seriesID == sp.id && number == currentNumber) prewarmStatus = "预热暂时失败，播放会按需读取"
-                debugLog { "prewarm failure: " + e.javaClass.simpleName + ": " + e.message }
+                playbackDebugLog { "prewarm failure: " + e.javaClass.simpleName + ": " + e.message }
             }
         }
     }

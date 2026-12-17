@@ -114,6 +114,21 @@ class TvHandoffServer(context: Context) {
 
     @Volatile private var foreground = false
     @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var boundPortSnapshot = 0
+    @Volatile private var nsdState = "idle"
+    @Volatile private var activeServiceName = ""
+    @Volatile private var lastNsdErrorCode: Int? = null
+
+    private inline fun serverDebug(message: () -> String) {
+        if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
+            DebugCenter.record(DebugCategory.APP_DATA, "接力服务: ${message()}")
+        }
+    }
+
+    fun diagnosticSummary(): String =
+        "enabled=$enabled, foreground=$foreground, port=$boundPortSnapshot, nsd_state=$nsdState, " +
+            "service=${activeServiceName.ifBlank { "none" }}, last_nsd_error=${lastNsdErrorCode?.toString() ?: "none"}, " +
+            "short_code=$shortCode, self_fp=${DebugCenter.shortFingerprint(deviceId)}"
 
     // Accessed exclusively on nsdExecutor.
     private var available = false
@@ -138,6 +153,8 @@ class TvHandoffServer(context: Context) {
                     return@execute
                 }
                 val boundPort = server.localPort
+                boundPortSnapshot = boundPort
+                serverDebug { "tcp_bound port=$boundPort short_code=$shortCode" }
                 runOnNsdThread {
                     serverPort = boundPort
                     if (available) registerServiceLocked()
@@ -148,6 +165,7 @@ class TvHandoffServer(context: Context) {
                         clientExecutor.execute { handleClient(client) }
                     } catch (rejected: RejectedExecutionException) {
                         Log.w(TAG, "Too many concurrent handoff connections; rejecting socket")
+                        serverDebug { "inbound_rejected reason=pool_full remote=${client.inetAddress?.hostAddress ?: "unknown"}" }
                         runCatching {
                             writeReply(client, TvHandoffReply("", false, "电视当前接力请求过多，请稍后重试", deviceId))
                         }
@@ -158,7 +176,11 @@ class TvHandoffServer(context: Context) {
                 val wasRunning = started.getAndSet(false)
                 runCatching { serverSocket?.close() }
                 serverSocket = null
-                if (wasRunning) Log.e(TAG, "TCP receiver stopped", e)
+                boundPortSnapshot = 0
+                if (wasRunning) {
+                    Log.e(TAG, "TCP receiver stopped", e)
+                    serverDebug { "tcp_stopped error_types=${DebugCenter.errorTypeChain(e)}" }
+                }
             }
         }
     }
@@ -231,7 +253,9 @@ class TvHandoffServer(context: Context) {
     private fun registerServiceLocked() {
         if (!available || serverPort <= 0 || registrationListener != null || registrationInProgress || unregistering) return
         registrationInProgress = true
+        nsdState = "registering"
         val currentName = displayName
+        serverDebug { "nsd_register_begin service=hongguoTV-$shortCode port=$serverPort label=$currentName" }
         val manufacturer = Build.MANUFACTURER.orEmpty().take(64)
         val model = Build.MODEL.orEmpty().take(64)
         val service = NsdServiceInfo().apply {
@@ -248,6 +272,10 @@ class TvHandoffServer(context: Context) {
         }
         val registration = object : NsdManager.RegistrationListener {
             override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                lastNsdErrorCode = errorCode
+                nsdState = "register_failed($errorCode)"
+                activeServiceName = ""
+                serverDebug { "nsd_register_failed service=${serviceInfo.serviceName} error_code=$errorCode" }
                 runOnNsdThread {
                     if (registrationListener === this) {
                         registrationListener = null
@@ -261,7 +289,10 @@ class TvHandoffServer(context: Context) {
             }
 
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
+                activeServiceName = serviceInfo.serviceName
+                nsdState = "registered"
                 Log.i(TAG, "Advertising ${serviceInfo.serviceName} as $currentName")
+                serverDebug { "nsd_registered service=${serviceInfo.serviceName} port=$serverPort" }
                 runOnNsdThread {
                     if (registrationListener !== this) return@runOnNsdThread
                     registrationInProgress = false
@@ -273,6 +304,9 @@ class TvHandoffServer(context: Context) {
             }
 
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) {
+                activeServiceName = ""
+                nsdState = "unregistered"
+                serverDebug { "nsd_unregistered service=${serviceInfo.serviceName}" }
                 runOnNsdThread {
                     if (registrationListener === this || registrationListener == null) {
                         registrationListener = null
@@ -285,7 +319,11 @@ class TvHandoffServer(context: Context) {
             }
 
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                lastNsdErrorCode = errorCode
+                activeServiceName = ""
+                nsdState = "unregister_failed($errorCode)"
                 Log.w(TAG, "NSD unregistration failed: $errorCode")
+                serverDebug { "nsd_unregister_failed service=${serviceInfo.serviceName} error_code=$errorCode" }
                 runOnNsdThread {
                     if (registrationListener === this || registrationListener == null) {
                         registrationListener = null
@@ -303,8 +341,10 @@ class TvHandoffServer(context: Context) {
         } catch (e: Exception) {
             registrationListener = null
             registrationInProgress = false
+            nsdState = "register_threw"
             if (stopping) nsdExecutor.shutdown()
             Log.w(TAG, "Unable to register NSD service", e)
+            serverDebug { "nsd_register_threw error_types=${DebugCenter.errorTypeChain(e)}" }
         }
     }
 
@@ -313,45 +353,65 @@ class TvHandoffServer(context: Context) {
         // If registration is still in flight, onServiceRegistered will immediately unregister once available == false.
         if (registrationInProgress || unregistering) return
         unregistering = true
+        nsdState = "unregistering"
         runCatching { nsd.unregisterService(current) }
             .onFailure {
                 registrationListener = null
                 unregistering = false
+                activeServiceName = ""
+                nsdState = "unregister_threw"
                 Log.w(TAG, "Unable to unregister NSD service", it)
+                serverDebug { "nsd_unregister_threw error_types=${DebugCenter.errorTypeChain(it)}" }
                 if (stopping) nsdExecutor.shutdown()
             }
     }
 
     private fun handleClient(socket: Socket) {
+        val startedAt = SystemClock.elapsedRealtime()
         socket.use { client ->
+            val remoteHost = client.inetAddress?.hostAddress?.substringBefore('%')?.trim().orEmpty().ifBlank { "unknown" }
             try {
                 client.soTimeout = 5_000
                 val requestText = try {
                     readBoundedUtf8Line(client.getInputStream(), MAX_REQUEST_BYTES)
                 } catch (_: BoundedLineTooLongException) {
+                    serverDebug { "inbound_rejected reason=line_too_long remote=$remoteHost" }
                     writeReply(client, TvHandoffReply("", false, "播放任务超过允许大小", deviceId))
                     return
                 } ?: run {
+                    serverDebug { "inbound_empty_eof remote=$remoteHost" }
                     writeReply(client, TvHandoffReply("", false, "请求为空", deviceId))
                     return
                 }
                 val request = parseRequest(requestText)
                 if (request == null) {
+                    serverDebug { "inbound_rejected reason=invalid_protocol remote=$remoteHost bytes=${requestText.toByteArray(Charsets.UTF_8).size}" }
                     writeReply(client, TvHandoffReply("", false, "播放任务格式无效或协议版本不兼容", deviceId))
                     return
                 }
+                val transferFp = DebugCenter.shortFingerprint(request.transferId)
                 if (request.targetDeviceId.isNotBlank() && request.targetDeviceId != deviceId) {
+                    serverDebug {
+                        "inbound_rejected reason=target_mismatch remote=$remoteHost transfer_fp=$transferFp " +
+                            "target_fp=${DebugCenter.shortFingerprint(request.targetDeviceId)} self_fp=${DebugCenter.shortFingerprint(deviceId)}"
+                    }
                     writeReply(client, TvHandoffReply(request.transferId, false, "任务目标不是这台电视", deviceId))
                     return
                 }
                 val receiver = listener
                 if (receiver == null) {
+                    serverDebug { "inbound_rejected reason=no_foreground_listener remote=$remoteHost transfer_fp=$transferFp" }
                     writeReply(client, TvHandoffReply(request.transferId, false, "请先在电视上打开 hongguoTV 并保持运行", deviceId))
                     return
                 }
                 if (!rememberTransferOnce(request.transferId)) {
+                    serverDebug { "inbound_rejected reason=duplicate_transfer remote=$remoteHost transfer_fp=$transferFp" }
                     writeReply(client, TvHandoffReply(request.transferId, false, "已忽略重复的接力任务", deviceId))
                     return
+                }
+                serverDebug {
+                    "inbound_received remote=$remoteHost transfer_fp=$transferFp " +
+                        "series=${request.seriesId} ep=${request.episode} pos_ms=${request.positionMs}"
                 }
                 client.soTimeout = 40_000
 
@@ -372,6 +432,11 @@ class TvHandoffServer(context: Context) {
                     TvHandoffReply(request.transferId, false, "电视启动播放超时，请检查网络或重试", deviceId)
                 }
                 writeReply(client, response)
+                val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
+                serverDebug {
+                    "inbound_replied remote=$remoteHost transfer_fp=$transferFp " +
+                        "finished=$finished accepted=${response.accepted} elapsed_ms=$elapsedMs message=${response.message}"
+                }
                 if (response.accepted) {
                     val phoneHost = client.inetAddress?.hostAddress?.substringBefore('%')?.trim()
                     if (!phoneHost.isNullOrBlank()) {
@@ -386,6 +451,7 @@ class TvHandoffServer(context: Context) {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Handoff request failed", e)
+                serverDebug { "inbound_failed remote=$remoteHost error_types=${DebugCenter.errorTypeChain(e)}" }
                 runCatching { writeReply(client, TvHandoffReply("", false, e.message ?: "电视接收请求失败", deviceId)) }
             }
         }

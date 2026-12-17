@@ -3,7 +3,12 @@ package com.xiaobei206.hongguotvnext
 import android.content.Context
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionHandler
 import java.util.concurrent.ThreadPoolExecutor
@@ -35,6 +40,51 @@ object DebugCenter {
     private val uuidRegex = Regex("\\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\b")
     private val secretRegex = Regex("(?i)(authorization|cookie|token|password|secret|signature|sign)(\\s*[:=]\\s*)[^\\s,;]+")
     private val bearerRegex = Regex("(?i)(bearer\\s+)[A-Za-z0-9._~+/-]+=*")
+    private val logTimestampFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.US)
+
+    /** Fixed-width millisecond timestamp with local offset so logs align with snapshot times and sort cleanly. */
+    internal fun formatLogTimestamp(
+        instant: Instant = Instant.now(),
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): String = instant.atZone(zone).format(logTimestampFormatter)
+
+    /** Parses both new local-offset timestamps and legacy UTC Instant timestamps (with or without millis). */
+    internal fun parseLogTimestampMillis(line: String): Long? {
+        val prefix = line.substringBefore(" [", "").trim()
+        if (prefix.isEmpty()) return null
+        return runCatching {
+            OffsetDateTime.parse(prefix, DateTimeFormatter.ISO_OFFSET_DATE_TIME).toInstant().toEpochMilli()
+        }.getOrNull() ?: runCatching {
+            Instant.parse(prefix).toEpochMilli()
+        }.getOrNull()
+    }
+
+    /** Short, non-reversible identifier digest for correlating LAN handoff logs without leaking raw UUIDs. */
+    fun shortFingerprint(value: String?): String {
+        val clean = value?.trim().orEmpty()
+        if (clean.isEmpty()) return "none"
+        return runCatching {
+            MessageDigest.getInstance("SHA-256")
+                .digest(clean.toByteArray(StandardCharsets.UTF_8))
+                .take(3)
+                .joinToString("") { "%02x".format(Locale.US, it.toInt() and 0xff) }
+        }.getOrDefault("err")
+    }
+
+    /** Safe exception class chain without raw error messages that might contain sensitive URLs. */
+    fun errorTypeChain(error: Throwable?): String {
+        if (error == null) return "none"
+        val types = mutableListOf<String>()
+        var current: Throwable? = error
+        while (current != null && types.size < 6) {
+            types += current.javaClass.name
+            val next = current.cause
+            if (next === current) break
+            current = next
+        }
+        return types.joinToString(" <- ")
+    }
 
     data class LogOverview(
         val lines: List<String>,
@@ -122,7 +172,8 @@ object DebugCenter {
     fun readLogs(categories: Set<DebugCategory> = DebugCategory.values().toSet()): List<String> {
         flushPendingWrites()
         val root = logDirectory() ?: return emptyList()
-        val result = mutableListOf<Pair<String, String>>()
+        val result = mutableListOf<Triple<Long, Int, String>>()
+        var order = 0
         synchronized(lock) {
             for (category in categories) {
                 val files = listOf(
@@ -133,21 +184,22 @@ object DebugCenter {
                     if (!file.isFile) continue
                     runCatching {
                         file.readLines(StandardCharsets.UTF_8).forEach { line ->
-                            result += line.substringBefore(" [", "") to line
+                            result += Triple(parseLogTimestampMillis(line) ?: Long.MAX_VALUE, order++, line)
                         }
                     }
                 }
             }
         }
-        return result.sortedBy { it.first }.map { it.second }
+        return result.sortedWith(compareBy<Triple<Long, Int, String>>({ it.first }, { it.second })).map { it.third }
     }
 
     fun readOverview(): LogOverview {
         flushPendingWrites()
         val root = logDirectory() ?: return LogOverview(emptyList(), emptyMap(), 0L)
-        val merged = mutableListOf<Pair<String, String>>()
+        val merged = mutableListOf<Triple<Long, Int, String>>()
         val counts = LinkedHashMap<DebugCategory, Int>()
         var bytes = 0L
+        var order = 0
         synchronized(lock) {
             for (category in DebugCategory.values()) {
                 var count = 0
@@ -161,14 +213,18 @@ object DebugCenter {
                     runCatching {
                         file.readLines(StandardCharsets.UTF_8).forEach { line ->
                             count++
-                            merged += line.substringBefore(" [", "") to line
+                            merged += Triple(parseLogTimestampMillis(line) ?: Long.MAX_VALUE, order++, line)
                         }
                     }
                 }
                 counts[category] = count
             }
         }
-        return LogOverview(merged.sortedBy { it.first }.map { it.second }, counts, bytes)
+        return LogOverview(
+            merged.sortedWith(compareBy<Triple<Long, Int, String>>({ it.first }, { it.second })).map { it.third },
+            counts,
+            bytes,
+        )
     }
 
     fun logCounts(): Map<DebugCategory, Int> =
@@ -235,7 +291,7 @@ object DebugCenter {
     private fun enqueue(category: DebugCategory, message: String, force: Boolean) {
         if (!force && !isEnabled(category)) return
         val safeMessage = sanitize(message).take(MAX_EVENT_CHARS)
-        val line = "${Instant.now()} [${category.title}] $safeMessage\n"
+        val line = "${formatLogTimestamp()} [${category.title}] $safeMessage\n"
         runCatching {
             writer.execute {
                 val root = logDirectory() ?: return@execute

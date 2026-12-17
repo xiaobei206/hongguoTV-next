@@ -33,7 +33,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
+import com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord
 import com.xiaobei206.hongguotvnext.covers.CoverStore
 import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.model.SdkDiagnostics
@@ -84,10 +87,18 @@ import java.util.Locale
 private val DiagnosticFocus = Color(0xFFF0B65A)
 private val DiagnosticFocusBorder = Color(0xFFFFF3DD)
 
+/** Keeps manual scan results alive in memory across DiagnosticsScreen navigation within the same process. */
+private object DiagnosticSessionCache {
+    @Volatile var installCheckSummary: String = ""
+    @Volatile var codecCapabilitySummary: String = ""
+    @Volatile var handoffSelfCheckSummary: String = ""
+}
+
 @Composable
 fun DiagnosticsScreen(
     model: AppModel?,
     covers: CoverStore?,
+    handoffServer: TvHandoffServer? = null,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -100,8 +111,10 @@ fun DiagnosticsScreen(
     var categoryCounts by remember { mutableStateOf(emptyMap<DebugCategory, Int>()) }
     var storageBytes by remember { mutableLongStateOf(0L) }
     var transferState by remember { mutableStateOf("诊断报告尚未发送") }
-    var installCheckSummary by remember { mutableStateOf("尚未执行更新安装专项检测") }
-    var codecCapabilitySummary by remember { mutableStateOf("") }
+    var installCheckSummary by remember { mutableStateOf(DiagnosticSessionCache.installCheckSummary) }
+    var codecCapabilitySummary by remember { mutableStateOf(DiagnosticSessionCache.codecCapabilitySummary) }
+    var handoffSelfCheckSummary by remember { mutableStateOf(DiagnosticSessionCache.handoffSelfCheckSummary) }
+    var handoffCheckBusy by remember { mutableStateOf(false) }
     var resetStatus by remember { mutableStateOf("尚未手动更换匿名设备") }
     var clearConfirmOpen by remember { mutableStateOf(false) }
     var resetConfirmOpen by remember { mutableStateOf(false) }
@@ -133,17 +146,30 @@ fun DiagnosticsScreen(
         context = context,
         model = model,
         covers = covers,
+        handoffServer = handoffServer,
         installCheckSummary = installCheckSummary,
         resetStatus = resetStatus,
         categories = enabledCategories,
     )
 
-    fun makeReport(snapshot: String, selected: Set<DebugCategory>): String =
-        DebugCenter.buildReport(
-            if (codecCapabilitySummary.isBlank()) snapshot
-            else snapshot + "\n\n===== 芯片解码器能力扫描 =====\n" + codecCapabilitySummary,
-            selected,
-        )
+    fun makeReport(snapshot: String, selected: Set<DebugCategory>): String {
+        val enriched = buildString {
+            append(snapshot.trim())
+            if (handoffSelfCheckSummary.isNotBlank()) {
+                append("\n\n===== 接力与局域网自检 =====\n")
+                append(handoffSelfCheckSummary.trim())
+            }
+            if (installCheckSummary.isNotBlank() && DebugCategory.UPDATE_INSTALL !in selected) {
+                append("\n\n===== 更新安装专项检测 =====\n")
+                append(installCheckSummary.trim())
+            }
+            if (codecCapabilitySummary.isNotBlank()) {
+                append("\n\n===== 芯片解码器能力扫描 =====\n")
+                append(codecCapabilitySummary.trim())
+            }
+        }
+        return DebugCenter.buildReport(enriched, selected)
+    }
 
     LaunchedEffect(Unit) {
         refreshLogs()
@@ -200,9 +226,10 @@ fun DiagnosticsScreen(
         scope.launch {
             val result = withContext(Dispatchers.IO) { inspectInstallEnvironment(context) }
             installCheckSummary = result
+            DiagnosticSessionCache.installCheckSummary = result
             DebugCenter.record(DebugCategory.UPDATE_INSTALL, "手动安装环境检测完成：${result.replace('\n', ' ')}")
-            transferState = if (updateInstallEnabled) "安装检测完成，结果已纳入 DEBUG"
-                else "检测完成；开启「更新与安装」DEBUG 后再复制/发送才能附带这份结果"
+            transferState = "安装检测完成；复制/发送报告时会自动附带检测结果"
+            refreshLogs()
         }
     }
 
@@ -211,8 +238,25 @@ fun DiagnosticsScreen(
             transferState = "正在扫描电视注册的视频解码器…"
             val result = withContext(Dispatchers.IO) { CodecCapabilityScanner.scan(context) }
             codecCapabilitySummary = result
+            DiagnosticSessionCache.codecCapabilitySummary = result
             DebugCenter.record(DebugCategory.APP_DATA, "芯片解码能力扫描完成：" + result.lineSequence().take(8).joinToString(" | "))
             transferState = "解码能力扫描完成；复制/发送报告时会自动附带完整结果"
+            refreshLogs()
+        }
+    }
+
+    fun runHandoffSelfCheck() {
+        if (handoffCheckBusy) return
+        scope.launch {
+            handoffCheckBusy = true
+            transferState = "正在执行接力与局域网自检（扫描约 4 秒，随后探测 TCP）…"
+            val result = runCatching { HandoffSelfCheck.run(context, handoffServer) }
+                .getOrElse { "接力自检异常：${DebugCenter.errorTypeChain(it)}" }
+            handoffSelfCheckSummary = result
+            DiagnosticSessionCache.handoffSelfCheckSummary = result
+            transferState = "接力自检完成；复制/发送报告时会自动附带完整结果"
+            handoffCheckBusy = false
+            refreshLogs()
         }
     }
 
@@ -241,12 +285,15 @@ fun DiagnosticsScreen(
             Modifier.fillMaxWidth().weight(1f).focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(Modifier.weight(1.08f).fillMaxHeight().focusGroup(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                Modifier.weight(1.08f).fillMaxHeight().verticalScroll(rememberScrollState()).focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text("DEBUG 采集管理", color = Color(0xFFF3F6FA), fontSize = 19.sp, fontWeight = FontWeight.Bold)
                 DebugCategoryCard(
                     category = DebugCategory.APP_DATA,
                     checked = appDataEnabled,
-                    description = "启动、页面、SDK、API、搜索、详情、封面、缓存与数据 · ${categoryCounts[DebugCategory.APP_DATA] ?: 0} 条",
+                    description = "启动、SDK、API、封面、数据、接力与 NSD · ${categoryCounts[DebugCategory.APP_DATA] ?: 0} 条",
                     focusRequester = firstCategoryFocusRequester,
                     onCheckedChange = {
                         DebugCenter.setEnabled(DebugCategory.APP_DATA, it)
@@ -277,6 +324,41 @@ fun DiagnosticsScreen(
                         refreshLogs()
                     },
                 )
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
+                    border = BorderStroke(1.dp, Color(0xFF398767)),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("接力与局域网自检", color = Color(0xFFF3F6FA), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (handoffSelfCheckSummary.isBlank()) "扫描局域网手机/电视接力服务，并探测 TCP 端口连通性（不触发播放）"
+                                else handoffSelfCheckSummary.lineSequence().take(2).joinToString(" · "),
+                                color = Color(0xFF9EACBA), fontSize = 11.sp, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("结果自动附带到诊断报告，无需开启全部开关", color = Color(0xFFD6E0EA), fontSize = 10.sp)
+                        }
+                        DiagnosticActionButton(
+                            label = when {
+                                handoffCheckBusy -> "检测中…"
+                                handoffSelfCheckSummary.isBlank() -> "立即自检"
+                                else -> "重新自检"
+                            },
+                            enabled = !handoffCheckBusy,
+                            onClick = ::runHandoffSelfCheck,
+                            modifier = Modifier.widthIn(min = 96.dp), height = 40.dp,
+                            primary = true, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF151F2A)),
@@ -326,7 +408,7 @@ fun DiagnosticsScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                if (installCheckSummary == "尚未执行更新安装专项检测") "按需检测，不自动启动安装"
+                                if (installCheckSummary.isBlank()) "按需检测，不自动启动安装"
                                 else installCheckSummary.replace('\n', ' '),
                                 color = Color(0xFFD6E0EA), fontSize = 10.sp, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -636,6 +718,7 @@ private fun buildDeviceSnapshot(
     context: Context,
     model: AppModel?,
     covers: CoverStore?,
+    handoffServer: TvHandoffServer?,
     installCheckSummary: String,
     resetStatus: String,
     categories: Set<DebugCategory>,
@@ -648,6 +731,10 @@ private fun buildDeviceSnapshot(
     val windowPx = if (viewWidth > 0 && viewHeight > 0) "${viewWidth}x${viewHeight}"
         else "${metrics.widthPixels}x${metrics.heightPixels}"
     val dp = "${configuration.screenWidthDp}x${configuration.screenHeightDp}"
+    val lastInboundAt = TvHandoffServer.lastHandoffPhoneAt(context)?.let {
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date(it))
+    } ?: "无记录"
+    val lastOutbound = TvHandoffResultRecord.load(context)?.diagnosticSummary() ?: "无记录"
     return buildString {
         appendLine("红果 TV Next v${BuildConfig.VERSION_NAME}")
         appendLine("ApplicationId: ${BuildConfig.APPLICATION_ID}")
@@ -657,19 +744,37 @@ private fun buildDeviceSnapshot(
         appendLine("当前应用窗口: ${windowPx}px / ${dp}dp")
         appendLine("显示密度: density=${String.format(Locale.US, "%.2f", metrics.density)}, densityDpi=${metrics.densityDpi}")
         appendLine("当前网络: ${networkDiagnosticSummary(context)}")
+        appendLine("接力服务状态: ${handoffServer?.diagnosticSummary() ?: "不可用"}")
+        appendLine("最近入站接力手机: ${TvHandoffServer.lastHandoffPhoneHost(context) ?: "无记录"} · $lastInboundAt")
+        appendLine("最近出站接力记录: $lastOutbound")
         if (DebugCategory.APP_DATA in categories) {
             appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")
             appendLine("匿名身份手动操作: $resetStatus")
-            appendLine("最近成功接力手机 IP: ${TvHandoffServer.lastHandoffPhoneHost(context) ?: "无记录"}")
-            appendLine("最近成功接力时间: ${TvHandoffServer.lastHandoffPhoneAt(context)?.let { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date(it)) } ?: "无记录"}")
             appendLine("封面诊断: ${covers?.diagnosticSummary() ?: "封面服务不可用"}")
         }
         if (DebugCategory.PLAYBACK in categories) {
             appendLine("播放状态: ${model?.player?.state ?: "不可用"}")
-            appendLine("播放运行快照: ${runCatching { PlaybackDiagnostics.snapshot() }.getOrNull()}")
+            appendLine("播放运行快照: ${runCatching { PlaybackDiagnostics.compactSnapshotSummary() }.getOrNull() ?: "不可用"}")
+            model?.let { appModel ->
+                val lab = appModel.playbackLab.config.normalized()
+                val stats = runCatching { appModel.playbackLabStats() }.getOrNull()
+                appendLine(
+                    "播放实验室配置: profile=${lab.profileId}, transition=${lab.transitionModeId}(lead=${lab.effectiveQueueLeadSeconds()}s), " +
+                        "prewarm=${lab.prewarmEnabled}(depth=${lab.resourceDepth}), prefetch=${lab.mediaPrefetchEnabled}(${lab.prefetchTimingId}), " +
+                        "ram=${lab.ramModeId}(target=${lab.ramTargetLimitMiB}MiB)",
+                )
+                appendLine("预热与队列状态: prewarm=${appModel.player.prewarmStatus} | queue=${appModel.player.queueStatus}")
+                if (stats != null) {
+                    appendLine(
+                        "RAM 缓存统计: cached=${stats.memoryCachedBytes / 1024}KiB, allocated=${stats.memoryAllocatedBytes / 1024}KiB, " +
+                            "budget=${stats.memoryEffectiveBudgetBytes / 1024}KiB, hit=${stats.memoryHitBytes / 1024}KiB, " +
+                            "prefetched=${stats.prefetchedBytes / 1024}KiB, network=${stats.networkBytes / 1024}KiB",
+                    )
+                }
+            }
         }
         if (DebugCategory.UPDATE_INSTALL in categories) {
-            appendLine("安装环境最近检测: $installCheckSummary")
+            appendLine("安装环境最近检测: ${installCheckSummary.ifBlank { "尚未执行更新安装专项检测" }}")
         }
         appendLine("系统安装器诊断只反映应用可见的 PackageManager 查询结果，不代表能够读取厂商文件管理器内部日志。")
     }
@@ -740,9 +845,18 @@ private fun networkDiagnosticSummary(context: Context): String = runCatching {
     }.ifEmpty { listOf("unknown") }
     val dns = links?.dnsServers.orEmpty().mapNotNull { it.hostAddress?.substringBefore('%') }
         .distinct().joinToString(",").ifBlank { "none" }
+    val addrs = links?.linkAddresses.orEmpty().mapNotNull { addr ->
+        val host = addr.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+        "$host/${addr.prefixLength}"
+    }.distinct().joinToString(",").ifBlank { "none" }
+    val proxy = links?.httpProxy?.let { p ->
+        val host = p.host
+        if (!host.isNullOrBlank()) "$host:${p.port}"
+        else p.pacFileUrl?.takeIf { it != Uri.EMPTY }?.toString()
+    } ?: "none"
     "transports=${transports.joinToString("+")}, internet=${capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)}, " +
         "validated=${capabilities?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)}, " +
-        "interface=${links?.interfaceName ?: "none"}, dns=$dns"
+        "interface=${links?.interfaceName ?: "none"}, addrs=$addrs, dns=$dns, proxy=$proxy"
 }.getOrElse { "network_snapshot_failed=${it.javaClass.name}" }
 
 

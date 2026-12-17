@@ -22,7 +22,21 @@ object PlaybackDiagnostics : TransferListener {
         val videoCodec: String, val audioCodec: String, val decoderName: String,
         val decoderHardware: Boolean?, val width: Int, val height: Int,
         val frameRate: Float, val bitrate: Int, val droppedFrames: Long,
-    )
+    ) {
+        /** Concise diagnostic summary without dumping all 80 raw sample buckets. */
+        fun compactSummary(): String {
+            val nonZeroBuckets = networkSamples.count { it > 0L }
+            val peakBucketBytes = networkSamples.maxOrNull() ?: 0L
+            return "speedBps=$connectionSpeedBps, bytes20s=$networkBytesLast20Seconds, " +
+                "activeBuckets=$nonZeroBuckets/${networkSamples.size}, peakBucketBytes=$peakBucketBytes, " +
+                "networkActive=$networkActive, videoCodec=${videoCodec.ifBlank { "none" }}, " +
+                "audioCodec=${audioCodec.ifBlank { "none" }}, " +
+                "decoder=${decoderName.ifBlank { "none" }}(hw=$decoderHardware), " +
+                "size=${width}x${height}, fps=$frameRate, bitrate=$bitrate, droppedFrames=$droppedFrames"
+        }
+    }
+
+    fun compactSnapshotSummary(): String = snapshot().compactSummary()
 
     // 80 fixed columns at 250 ms each form a 20-second history.
     private const val BUCKET_MS = 250L
