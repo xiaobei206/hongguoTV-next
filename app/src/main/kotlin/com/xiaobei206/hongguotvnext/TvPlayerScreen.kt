@@ -37,7 +37,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
@@ -102,7 +101,7 @@ private val PlayerHudMuted = Color(0xFFA7B0BA)
 internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit, calibration: DisplayCalibration) {
     val player = model.player
     val context = LocalContext.current
-    val relayScope = rememberCoroutineScope()
+    val applicationContext = context.applicationContext
     val relayDiscovery = remember(context) { TvDiscovery(context) }
     val rootFocus = remember { FocusRequester() }
     val pauseFocus = remember { FocusRequester() }
@@ -256,16 +255,16 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                                     Toast.makeText(context, "当前没有可接力的剧集", Toast.LENGTH_SHORT).show()
                                 } else {
                                     relaySendingDevice = device.key
-                                    relayScope.launch {
+                                    model.scope.launch {
                                         try {
                                             val seconds = player.video.position.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
                                             val payload = TvHandoffPayload(seriesId, player.number, (seconds * 1000.0).toLong())
                                             val result = TvHandoffClient.send(device, payload)
-                                            Toast.makeText(context, result.message, Toast.LENGTH_LONG).show()
+                                            Toast.makeText(applicationContext, result.message, Toast.LENGTH_LONG).show()
                                             if (result.accepted && !player.paused) player.togglePause()
                                             relayDialogVisible = false
                                         } catch (error: Exception) {
-                                            Toast.makeText(context, error.message ?: "设备接力失败", Toast.LENGTH_LONG).show()
+                                            Toast.makeText(applicationContext, error.message ?: "设备接力失败", Toast.LENGTH_LONG).show()
                                         } finally {
                                             relaySendingDevice = null
                                         }
