@@ -2,10 +2,22 @@ package com.xiaobei206.hongguotvnext.playback
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.util.BitSet
 
 class PlaybackMediaCacheTest {
+    @Test
+    fun ordinaryUiHiddenDoesNotTrimRamButRealPressureDoes() {
+        val allocated = 128L * 1024L * 1024L
+        assertNull(ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, allocated))
+        assertNull(ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE, allocated))
+        assertEquals(allocated / 2L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, allocated))
+        assertEquals(allocated / 2L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, allocated))
+        assertEquals(allocated / 4L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, allocated))
+        assertEquals(0L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE, allocated))
+    }
+
     @Test
     fun countsSetBitsAcrossEmptyFullAndFragmentedRanges() {
         val bits = BitSet(1024)
