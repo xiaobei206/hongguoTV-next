@@ -98,11 +98,17 @@ private val PlayerHudMuted = Color(0xFFA7B0BA)
  */
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 @Composable
-internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit, calibration: DisplayCalibration) {
+internal fun TvPlayerScreen(
+    model: AppModel,
+    exo: ExoPlayer,
+    onBack: () -> Unit,
+    calibration: DisplayCalibration,
+    selfDeviceId: String? = null,
+) {
     val player = model.player
     val context = LocalContext.current
     val applicationContext = context.applicationContext
-    val relayDiscovery = remember(context) { TvDiscovery(context) }
+    val relayDiscovery = remember(context, selfDeviceId) { TvDiscovery(context, selfDeviceId) }
     val rootFocus = remember { FocusRequester() }
     val pauseFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }
@@ -122,7 +128,6 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
     var relayDevices by remember { mutableStateOf(emptyList<TvDevice>()) }
     var relayError by remember { mutableStateOf<String?>(null) }
     var relaySendingDevice by remember { mutableStateOf<String?>(null) }
-    var diagnosticSnapshot by remember { mutableStateOf(PlaybackDiagnostics.snapshot()) }
     var positionTick by remember { mutableLongStateOf(0L) }
     val positionTickForUi = positionTick
     val failure = player.state as? PlayerState.Failed
@@ -168,8 +173,8 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
         handleBack()
     }
 
-    LaunchedEffect(failure) {
-        if (failure == null) return@LaunchedEffect
+    LaunchedEffect(failure, relayDialogVisible) {
+        if (failure == null || relayDialogVisible) return@LaunchedEffect
         menuVisible = false
         controlsFocused = false
         preserveInitialPauseFocusTimeout = false
@@ -177,9 +182,9 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
         runCatching { retryFocus.requestFocus() }
     }
 
-    // Focus the first menu action only after the menu has entered composition.
-    LaunchedEffect(menuVisible, controlsFocused, failure) {
-        if (failure != null) return@LaunchedEffect
+    // Never steal focus from the relay chooser; focus the HUD only when it owns the screen.
+    LaunchedEffect(menuVisible, controlsFocused, failure, relayDialogVisible) {
+        if (failure != null || relayDialogVisible) return@LaunchedEffect
         withFrameMillis { }
         if (menuVisible && controlsFocused) {
             runCatching { pauseFocus.requestFocus() }
@@ -189,12 +194,12 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
     }
 
     // A manual or automatic episode change opens the menu on a predictable control.
-    LaunchedEffect(player.number) {
+    LaunchedEffect(player.seriesID, player.number) {
         if (player.state !is PlayerState.Failed) showMenu(500L)
     }
 
-    LaunchedEffect(menuVisible, controlsFocused, timerKey, failure) {
-        if (!menuVisible || failure != null) return@LaunchedEffect
+    LaunchedEffect(menuVisible, controlsFocused, timerKey, failure, relayDialogVisible) {
+        if (!menuVisible || failure != null || relayDialogVisible) return@LaunchedEffect
         delay(hideDelayMs)
         menuVisible = false
         controlsFocused = false
@@ -210,13 +215,12 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
 
     DisposableEffect(diagnosticsVisible) {
         PlaybackDiagnostics.setRealtimeEnabled(diagnosticsVisible)
-        if (diagnosticsVisible) diagnosticSnapshot = PlaybackDiagnostics.snapshot()
         onDispose { PlaybackDiagnostics.setRealtimeEnabled(false) }
     }
 
-    LaunchedEffect(diagnosticsVisible, menuVisible, player.number) {
-        while (diagnosticsVisible || menuVisible) {
-            if (diagnosticsVisible) diagnosticSnapshot = PlaybackDiagnostics.snapshot()
+    // The HUD's position ticker stops when it is hidden. Stats keeps its own isolated state.
+    LaunchedEffect(menuVisible, player.seriesID, player.number) {
+        while (menuVisible) {
             positionTick++
             delay(250L)
         }
@@ -227,8 +231,13 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
             relayDevices = emptyList()
             relayError = null
             relayDiscovery.start(
-                changed = { relayDevices = it },
-                failed = { relayError = it },
+                changed = { found ->
+                    relayDevices = found
+                    if (found.isNotEmpty()) relayError = null
+                },
+                failed = { error ->
+                    if (relayDevices.isEmpty()) relayError = error
+                },
             )
         } else {
             relayDiscovery.stop()
@@ -455,6 +464,9 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
             update = { view ->
                 if (view.player !== exo) view.player = exo
             },
+            onRelease = { view ->
+                view.player = null
+            },
             // Avoid an unnecessary AndroidView layer in the exact default geometry.
             modifier = if (calibration.isDefault(CalibrationTarget.VIDEO)) {
                 Modifier.fillMaxSize()
@@ -504,7 +516,6 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
         if (diagnosticsVisible) {
             StatsForNerds(
                 modifier = Modifier.align(Alignment.TopStart).padding(24.dp).width(390.dp),
-                snapshot = diagnosticSnapshot,
                 player = player,
                 exo = exo
             )
@@ -554,8 +565,8 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                         }
                         PlayerControlButton(
                             label = "接力到设备",
-                            onFocused = { renewControlsTimeout() },
-                            onClick = { relayDialogVisible = true; renewControlsTimeout() }
+                            onFocused = {},
+                            onClick = { relayDialogVisible = true }
                         )
                         PlayerControlButton(
                             label = "退出播放",
@@ -675,6 +686,16 @@ internal fun TvPlayerScreen(model: AppModel, exo: ExoPlayer, onBack: () -> Unit,
                             }
                         )
                         PlayerControlButton(
+                            label = "接力到设备",
+                            onFocused = { renewControlsTimeout() },
+                            onClick = {
+                                menuVisible = false
+                                controlsFocused = false
+                                timerKey++
+                                relayDialogVisible = true
+                            }
+                        )
+                        PlayerControlButton(
                             label = "退出播放",
                             onFocused = { renewControlsTimeout() },
                             onClick = onBack
@@ -758,19 +779,20 @@ private const val STATS_SAMPLE_COUNT = 40
 @Composable
 private fun StatsForNerds(
     modifier: Modifier = Modifier,
-    snapshot: PlaybackDiagnostics.Snapshot,
     player: Player,
     exo: ExoPlayer
 ) {
-    var currentSnapshot by remember(player.number) { mutableStateOf(snapshot) }
-    var bufferSeconds by remember(player.number) { mutableFloatStateOf(0f) }
-    val graphHistory = remember(player.number) {
+    var currentSnapshot by remember(player.seriesID, player.number) {
+        mutableStateOf(PlaybackDiagnostics.snapshot())
+    }
+    var bufferSeconds by remember(player.seriesID, player.number) { mutableFloatStateOf(0f) }
+    val graphHistory = remember(player.seriesID, player.number) {
         mutableStateOf(List(STATS_SAMPLE_COUNT) { PlaybackStatsSample() })
     }
-    val sweepPosition = remember(player.number) { mutableFloatStateOf(0f) }
+    val sweepPosition = remember(player.seriesID, player.number) { mutableFloatStateOf(0f) }
     val readSweep = remember(sweepPosition) { { sweepPosition.floatValue } }
 
-    LaunchedEffect(player.number) {
+    LaunchedEffect(player.seriesID, player.number) {
         var sampleIndex = 0
         var smoothedGraphSpeedBps = 0.0
         while (true) {

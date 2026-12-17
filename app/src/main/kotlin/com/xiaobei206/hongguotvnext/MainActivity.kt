@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
     private var detailId by mutableStateOf("")
     private var playerReturnScreen by mutableStateOf(TvScreen.BROWSE)
     private var handoffEnabled by mutableStateOf(true)
+    private var handoffGeneration by mutableStateOf(0L)
     private var displayCalibration by mutableStateOf(DisplayCalibration())
     private val calibrationPreferences get() = getSharedPreferences("display_calibration", Context.MODE_PRIVATE)
 
@@ -301,7 +302,8 @@ class MainActivity : ComponentActivity() {
                             model = model,
                             exo = tvApp.video.exo,
                             onBack = { goBack(model) },
-                            calibration = displayCalibration
+                            calibration = displayCalibration,
+                            selfDeviceId = tvApp.handoffServer?.deviceId
                         )
                     } else StartupProblem(tvApp.startupError)
                     TvScreen.DEVICE -> DeviceScreen(
@@ -475,6 +477,7 @@ class MainActivity : ComponentActivity() {
                 return@runOnUiThread
             }
 
+            val handoffToken = ++handoffGeneration
             detailId = request.seriesId
             playerReturnScreen = TvScreen.BROWSE
             model.cancelBackgroundFeeds()
@@ -484,11 +487,21 @@ class MainActivity : ComponentActivity() {
 
             lifecycleScope.launch {
                 val state = withTimeoutOrNull(34_000L) {
-                    snapshotFlow { model.player.state }.first {
-                        it == PlayerState.Playing || it is PlayerState.Failed
-                    }
+                    snapshotFlow {
+                        Triple(
+                            model.player.state,
+                            model.player.isPresented,
+                            handoffGeneration == handoffToken &&
+                                model.player.seriesID == request.seriesId &&
+                                model.player.number == request.episode,
+                        )
+                    }.first { (playerState, presented, sameTask) ->
+                        !sameTask || !presented || playerState == PlayerState.Idle ||
+                            playerState == PlayerState.Playing || playerState is PlayerState.Failed
+                    }?.first
                 }
-                val current = model.player.seriesID == request.seriesId &&
+                val current = handoffGeneration == handoffToken &&
+                    model.player.seriesID == request.seriesId &&
                     model.player.number == request.episode
                 val server = tvApp.handoffServer
                 val result = when {
