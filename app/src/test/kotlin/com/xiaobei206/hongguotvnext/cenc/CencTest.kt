@@ -1,6 +1,7 @@
 package com.xiaobei206.hongguotvnext.cenc
 
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -23,7 +24,13 @@ enum class Info {
  * samples were encrypted with the JDK's own CTR mode, so the test does not
  * check the decryptor against itself.
  */
-class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
+class TestFile(
+    info: Info,
+    moovLast: Boolean = false,
+    count: Int = 12,
+    private val ivSize: Int = 8,
+    private val multiEntrySaioWithSenc: Boolean = false,
+) {
     val key = ByteArray(16) { (it * 7 + 3).toByte() }
     var file = ByteArray(0) // encrypted
     var clear = ByteArray(0) // what decrypting it must give
@@ -32,7 +39,9 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
         val rng = SplitMix(42)
         val sizes = List(count) { 3000 + (rng.next() % 9000u).toInt() }
         val plain = sizes.map { n -> ByteArray(n) { rng.next().toByte() } }
-        val ivs = List(count) { ByteArray(8) { rng.next().toByte() } }
+        val ivs = List(count) {
+            if (ivSize == 0) ByteArray(8) { it.toByte() } else ByteArray(8) { rng.next().toByte() }
+        }
         val subs = sizes.map { n ->
             if (info == Info.SENC_SUBSAMPLES) listOf(100 to 1000, 37 to n - 100 - 1000 - 37 - 50, 50 to 0) else emptyList()
         }
@@ -40,12 +49,12 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
         // Two passes: the second knows where mdat's payload starts.
         var payloadAt = 0
         for (pass in 0 until 2) {
-            val aux = if (info == Info.SAIO) cat(ivs) else ByteArray(0)
+            val aux = if (info == Info.SAIO && ivSize > 0) cat(ivs) else ByteArray(0)
             val auxAt = payloadAt
             val samplesAt = payloadAt + aux.size
             fun build(clear: Boolean): ByteArray {
                 val ftyp = box("ftyp", ascii("isom") + u32(0) + ascii("isomiso2"))
-                val moov = moov(clear, info, sizes, ivs, subs, samplesAt, auxAt)
+                val moov = moov(clear, info, sizes, ivs, subs, samplesAt, auxAt, multiEntrySaioWithSenc)
                 val mdat = box("mdat", aux + cat(if (clear) plain else encrypted))
                 return if (moovLast) ftyp + mdat + moov else ftyp + moov + mdat
             }
@@ -68,9 +77,12 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
         subs: List<List<Pair<Int, Int>>>,
         chunkAt: Int,
         auxAt: Int,
+        multiEntrySaioWithSenc: Boolean,
     ): ByteArray {
         val n = sizes.size
-        val tenc = fullBox("tenc", bytes(0, 0, 1, 8) + ByteArray(16) { 0xab.toByte() })
+        val tencBody = bytes(0, 0, 1, ivSize) + ByteArray(16) { 0xab.toByte() } +
+            if (ivSize == 0) bytes(8) + ByteArray(8) { it.toByte() } else ByteArray(0)
+        val tenc = fullBox("tenc", tencBody)
         val sinf = box(
             if (clear) "free" else "sinf",
             box("frma", ascii("hvc1")) + fullBox("schm", ascii("cenc") + u32(0x10000)) + box("schi", tenc),
@@ -88,16 +100,33 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
                 val body = ByteArrayOutputStream()
                 body.write(u32(n))
                 for (k in 0 until n) {
-                    body.write(ivs[k])
+                    if (ivSize > 0) body.write(ivs[k])
                     if (info == Info.SENC_SUBSAMPLES) {
                         body.write(u16(subs[k].size))
                         for ((c, e) in subs[k]) body.write(u16(c) + u32(e))
                     }
                 }
-                fullBox(if (clear) "free" else "senc", flags = if (info == Info.SENC_SUBSAMPLES) 2 else 0, body = body.toByteArray())
+                val senc = fullBox(
+                    if (clear) "free" else "senc",
+                    flags = if (info == Info.SENC_SUBSAMPLES) 2 else 0,
+                    body = body.toByteArray(),
+                )
+                if (multiEntrySaioWithSenc) {
+                    // saio may contain per-chunk offsets even though senc already carries all IVs.
+                    // Prefer senc instead of rejecting an otherwise playable track.
+                    val saiz = fullBox(if (clear) "free" else "saiz", bytes(8) + u32(n))
+                    val saio = fullBox(if (clear) "free" else "saio", u32(2) + u32(auxAt) + u32(auxAt))
+                    senc + saiz + saio
+                } else {
+                    senc
+                }
             }
-            Info.SAIO -> fullBox(if (clear) "free" else "saiz", bytes(8) + u32(n)) +
-                fullBox(if (clear) "free" else "saio", u32(1) + u32(auxAt))
+            Info.SAIO -> {
+                val saizBody = if (ivSize > 0) bytes(8) + u32(n)
+                    else bytes(0) + u32(n) + ByteArray(n)
+                fullBox(if (clear) "free" else "saiz", saizBody) +
+                    fullBox(if (clear) "free" else "saio", u32(1) + u32(auxAt))
+            }
         }
         val stbl = box("stbl", stsd + stsz + stsc + stco + protection)
         val trak = box("trak", box("mdia", box("minf", stbl)))
@@ -109,6 +138,173 @@ class TestFile(info: Info, moovLast: Boolean = false, count: Int = 12) {
 }
 
 class CencTest {
+    @Test
+    fun rejectsOversizedMoovBeforeReadingItsBody() {
+        val declaredSize = 32 * 1024 * 1024 + 1
+        val header = ByteArray(16)
+        header[0] = (declaredSize ushr 24).toByte()
+        header[1] = (declaredSize ushr 16).toByte()
+        header[2] = (declaredSize ushr 8).toByte()
+        header[3] = declaredSize.toByte()
+        "moov".toByteArray(Charsets.US_ASCII).copyInto(header, 4)
+        val fetch = Fetch { offset, _ ->
+            if (offset == 0L) header else throw AssertionError("oversized moov body must not be fetched")
+        }
+        assertThrows(CencException::class.java) {
+            findMoov(declaredSize.toLong(), fetch)
+        }
+    }
+
+    @Test
+    fun rejectsExtendedBoxSizeWithoutOverflowingOffset() {
+        val header = ByteArray(24)
+        header[3] = 8 // A valid first box advances the next offset to eight.
+        "free".toByteArray(Charsets.US_ASCII).copyInto(header, 4)
+        header[11] = 1 // Extended-size second box.
+        "mdat".toByteArray(Charsets.US_ASCII).copyInto(header, 12)
+        val declaredSize = Long.MAX_VALUE - 3L
+        for (index in 0 until 8) {
+            header[16 + index] = (declaredSize ushr ((7 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, _ ->
+            if (offset == 0L) header else throw AssertionError("box walk overflowed its validated header")
+        }
+        assertThrows(CencException::class.java) {
+            findMoov(Long.MAX_VALUE, fetch)
+        }
+    }
+
+    @Test
+    fun rejectsOversizedStszSampleCountBeforeAllocating() {
+        val sample = TestFile(Info.SENC)
+        val malformed = sample.file.copyOf()
+        val marker = "stsz".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("stsz box not found")
+        val declaredSamples = 50_000_001
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 12 + index] =
+                (declaredSamples ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun rejectsOversizedSencSampleCountForConstantIvBeforeAllocating() {
+        val sample = TestFile(Info.SENC, ivSize = 0)
+        val malformed = sample.file.copyOf()
+        val marker = "senc".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("senc box not found")
+        val declaredSamples = 1_000_000
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 8 + index] =
+                (declaredSamples ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun decryptsSencTrackEvenWhenMultiEntrySaioIsPresent() {
+        val sample = TestFile(Info.SENC, multiEntrySaioWithSenc = true)
+        val layout = Layout.open(sample.file.size.toLong(), sample.key, sample.fetch)
+        val output = sample.file.copyOf()
+
+        layout.decrypt(output, 0)
+
+        assertTrue(layout.isProtected)
+        assertArrayEquals(sample.clear, output)
+    }
+
+    @Test
+    fun rejectsMultiEntrySaioWhenSencIsAbsent() {
+        val sample = TestFile(Info.SAIO)
+        val malformed = sample.file.copyOf()
+        val marker = "saio".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("saio box not found")
+        // Declare two entries but retain only the single offset from the auxiliary-only fixture.
+        val declaredEntries = 2
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 8 + index] =
+                (declaredEntries ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun rejectsSaizSampleCountMismatch() {
+        val sample = TestFile(Info.SAIO)
+        val malformed = sample.file.copyOf()
+        val marker = "saiz".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("saiz box not found")
+        val declaredSamples = 13
+        for (index in 0 until 4) {
+            malformed[boxTypeAt + 9 + index] =
+                (declaredSamples ushr ((3 - index) * 8)).toByte()
+        }
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun rejectsTruncatedSaizEntriesInsteadOfFallingBackToIvSize() {
+        val sample = TestFile(Info.SAIO)
+        val malformed = sample.file.copyOf()
+        val marker = "saiz".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("saiz box not found")
+        // Turn the valid default-size field into zero without adding the required per-sample byte table.
+        malformed[boxTypeAt + 8] = 0
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun constantIvWithZeroAuxBytesDoesNotFetchAnEmptyRange() {
+        val sample = TestFile(Info.SAIO, ivSize = 0)
+        var emptyRanges = 0
+        val fetch = Fetch { offset, length ->
+            if (length == 0L) emptyRanges++
+            sample.file.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        val layout = Layout.open(sample.file.size.toLong(), sample.key, fetch)
+        assertEquals(0, emptyRanges)
+        val output = sample.file.copyOf()
+        layout.decrypt(output, 0)
+        assertArrayEquals(sample.clear, output)
+    }
+
     @Test
     fun decryptsWholeFile() {
         for (info in Info.entries) {
@@ -152,6 +348,27 @@ class CencTest {
         assertArrayEquals(s.clear, out)
     }
 
+    /** The same tail-moov layout remains readable when an HTTP source cannot report total length. */
+    @Test
+    fun findsMoovAfterMdatWithoutKnownLength() {
+        for (info in Info.entries) {
+            val s = TestFile(info, moovLast = true)
+            val total = s.file.size.toLong()
+            val fetch = Fetch { off, count ->
+                if (off >= total) {
+                    ByteArray(0)
+                } else {
+                    val end = minOf(total, off + count)
+                    s.file.copyOfRange(off.toInt(), end.toInt())
+                }
+            }
+            val layout = Layout.openUnknownLength(s.key, fetch)
+            val out = s.file.copyOf()
+            layout.decrypt(out, 0)
+            assertArrayEquals("$info", s.clear, out)
+        }
+    }
+
     @Test
     fun rejectsBadKey() {
         val s = TestFile(Info.SENC)
@@ -186,25 +403,6 @@ class CencTest {
             assertArrayEquals("round $round: pieces differ from the whole", whole, pieces)
         }
     }
-
-    @Test
-    fun rejectsOversizedMoovBox() {
-        val oversized = MAX_MOOV_BYTES + 16L
-        val fakeHeader = ByteArray(16)
-        // size == 1 (64-bit extended size), type == "moov"
-        fakeHeader[3] = 1
-        "moov".toByteArray(Charsets.US_ASCII).copyInto(fakeHeader, 4)
-        for (i in 0 until 8) {
-            fakeHeader[8 + i] = (oversized ushr (56 - 8 * i)).toByte()
-        }
-        assertThrows(CencException::class.java) {
-            findMoov(oversized, Fetch { off, n ->
-                if (off == 0L) fakeHeader.copyOf(minOf(n.toInt(), fakeHeader.size))
-                else throw AssertionError("Must reject oversized moov before reading full payload")
-            })
-        }
-    }
-
 }
 
 // MARK: - Helpers
