@@ -57,6 +57,16 @@ class Layout private constructor(
         }
 
         /**
+         * Opens a progressive MP4 when the server does not expose its total length.
+         * Box sizes still let us walk to moov without downloading the media payload.
+         */
+        @Throws(IOException::class)
+        fun openUnknownLength(key: ByteArray, fetch: Fetch): Layout {
+            val (offset, moov) = findMoovUnknownLength(fetch)
+            return parse(offset, moov, key, fetch)
+        }
+
+        /**
          * Builds the layout of a file whose moov box, at `moovOffset`, is
          * `moov`. `fetch` reads auxiliary data that saio places outside moov;
          * it may be null when the file keeps its IVs in senc boxes.
@@ -187,13 +197,17 @@ internal class Sample(
  * files keep before mdat and others after it.
  */
 internal const val MAX_MOOV_BYTES = 32L shl 20
+private const val MAX_MOOV_SIZE_BYTES = MAX_MOOV_BYTES
+private const val MAX_AUX_SIZE_BYTES = 32L * 1024L * 1024L
+private const val MAX_SAMPLE_COUNT = 500_000L
 
 internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
+    if (total < 8L) throw CencException("cenc: file too small")
     val probe = 64L shl 10
     val head = fetch.read(0, minOf(probe, total))
     var off = 0L
-    while (off + 8 <= total) {
-        val hdr = if (off + 16 <= head.size) {
+    while (off <= total - 8L) {
+        val hdr = if (off <= head.size.toLong() - 16L) {
             head.copyOfRange(off.toInt(), off.toInt() + 16)
         } else {
             fetch.read(off, minOf(16, total - off))
@@ -201,18 +215,21 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
         if (hdr.size < 8) throw CencException("cenc: short box header at $off")
         var size = be32(hdr, 0)
         val type = fourCC(hdr, 4)
-        if (size == 1L && hdr.size >= 16) {
+        var headerSize = 8L
+        if (size == 1L) {
+            if (hdr.size < 16) throw CencException("cenc: short extended box header at $off")
             size = be64(hdr, 8)
+            headerSize = 16L
         } else if (size == 0L) {
             size = total - off
         }
-        if (size < 8 || size > total - off) {
+        if (size < headerSize || off < 0L || off > total || size > total - off) {
             throw CencException("cenc: bad box \"$type\" at $off")
         }
+        if (type == "moov" && size > MAX_MOOV_SIZE_BYTES) {
+            throw CencException("cenc: moov box exceeds 64 MiB")
+        }
         if (type == "moov") {
-            if (size > MAX_MOOV_BYTES) {
-                throw CencException("cenc: moov box too large ($size bytes)")
-            }
             if (off + size <= head.size) {
                 return off to head.copyOfRange(off.toInt(), (off + size).toInt())
             }
@@ -223,6 +240,42 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
         off += size
     }
     throw CencException("cenc: no moov box")
+}
+
+/**
+ * Walks top-level MP4 boxes using their declared sizes, without assuming that
+ * an HTTP range response includes a reliable Content-Length or Content-Range.
+ * The scan is bounded by the number of boxes; media payload boxes are skipped
+ * by offset, not downloaded.
+ */
+internal fun findMoovUnknownLength(fetch: Fetch): Pair<Long, ByteArray> {
+    var off = 0L
+    var boxes = 0
+    while (boxes < 100_000) {
+        val hdr = fetch.read(off, 16)
+        if (hdr.size < 8) throw CencException("cenc: short top-level box header at $off")
+        var size = be32(hdr, 0)
+        val type = fourCC(hdr, 4)
+        var headerSize = 8L
+        if (size == 1L) {
+            if (hdr.size < 16) throw CencException("cenc: short extended box header at $off")
+            size = be64(hdr, 8)
+            headerSize = 16L
+        } else if (size == 0L) {
+            throw CencException("cenc: zero-sized top-level box \"$type\" needs a known file length")
+        }
+        if (size < headerSize) throw CencException("cenc: bad box \"$type\" at $off")
+        if (type == "moov") {
+            if (size > MAX_MOOV_SIZE_BYTES) throw CencException("cenc: moov box exceeds 64 MiB")
+            val moov = fetch.read(off, size)
+            if (moov.size.toLong() != size) throw CencException("cenc: short moov box")
+            return off to moov
+        }
+        if (off > Long.MAX_VALUE - size) throw CencException("cenc: box offset overflow at $off")
+        off += size
+        boxes++
+    }
+    throw CencException("cenc: too many top-level boxes without moov")
 }
 
 /** Track is what one trak says about its protection. */
@@ -236,8 +289,12 @@ private class Track {
     var subs: Array<LongArray?> = emptyArray()
     var senc = false
     var saizDefault = 0
+    var saizSampleCount = -1L
     var saizSizes = ByteArray(0)
     val saioOffsets = ArrayList<Long>()
+    // Auxiliary-info boxes are only authoritative when no in-band senc table exists.
+    // Remember malformed saiz/saio and fail closed later in readAux() if it is needed.
+    var auxError: String? = null
 }
 
 private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> {
@@ -278,11 +335,16 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
         val p = tenc.bodyAt
         t.isProtected = bytes[p + 6].toInt() != 0
         t.ivSize = bytes[p + 7].toInt() and 0xff
-        if (t.isProtected && t.ivSize == 0 && tenc.bodyCount >= 25) {
+        if (t.isProtected && t.ivSize !in setOf(0, 8, 16)) {
+            throw CencException("cenc: unsupported per-sample IV size")
+        }
+        if (t.isProtected && t.ivSize == 0) {
+            if (tenc.bodyCount < 25) throw CencException("cenc: constant IV is missing")
             val n = bytes[p + 24].toInt() and 0xff
-            if (tenc.bodyCount >= 25 + n) {
-                t.constIV = bytes.copyOfRange(p + 25, p + 25 + n)
+            if (n !in setOf(8, 16) || tenc.bodyCount < 25 + n) {
+                throw CencException("cenc: invalid constant IV")
             }
+            t.constIV = bytes.copyOfRange(p + 25, p + 25 + n)
         }
         b.rename("free")
     }
@@ -291,6 +353,7 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
     if (!t.isProtected) return emptyList()
 
     val stsc = ArrayList<Long>()
+    var pendingSenc: Triple<ByteArray, Int, Int>? = null
     for (b in stbl.children()) {
         val p0 = b.bodyAt
         val count = b.bodyCount
@@ -299,20 +362,22 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
                 if (count < 12) throw CencException("cenc: bad stsz")
                 val fixed = be32(bytes, p0 + 4)
                 val n = be32(bytes, p0 + 8)
-                if (n > 50_000_000) throw CencException("cenc: bad stsz")
+                val expectedBytes = if (fixed == 0L) 12L + 4L * n else 12L
+                if (n > MAX_SAMPLE_COUNT || count.toLong() < expectedBytes) {
+                    throw CencException("cenc: bad stsz")
+                }
                 t.sizes = LongArray(n.toInt()) { k ->
-                    when {
-                        fixed != 0L -> fixed
-                        12 + 4 * k + 4 <= count -> be32(bytes, p0 + 12 + 4 * k)
-                        else -> 0
-                    }
+                    if (fixed != 0L) fixed else be32(bytes, p0 + 12 + 4 * k)
                 }
             }
             "stsc" -> {
                 if (count < 8) throw CencException("cenc: bad stsc")
                 val n = be32(bytes, p0 + 4)
+                if (n > MAX_SAMPLE_COUNT || count.toLong() < 8L + 12L * n) {
+                    throw CencException("cenc: bad stsc")
+                }
                 var k = 0
-                while (k < n && 8 + 12 * k + 12 <= count) {
+                while (k < n.toInt()) {
                     val e = p0 + 8 + 12 * k
                     stsc += be32(bytes, e)
                     stsc += be32(bytes, e + 4)
@@ -323,48 +388,82 @@ private fun parseTrak(trak: Box, moovOffset: Long, fetch: Fetch?): List<Sample> 
                 if (count < 8) throw CencException("cenc: bad ${b.type}")
                 val n = be32(bytes, p0 + 4)
                 val w = if (b.type == "co64") 8 else 4
-                t.offsets = ArrayList()
+                if (n > MAX_SAMPLE_COUNT || count.toLong() < 8L + w.toLong() * n) {
+                    throw CencException("cenc: bad ${b.type}")
+                }
+                t.offsets = ArrayList(n.toInt())
                 var k = 0
-                while (k < n && 8 + w * k + w <= count) {
+                while (k < n.toInt()) {
                     val e = p0 + 8 + w * k
                     t.offsets += if (w == 4) be32(bytes, e) else be64(bytes, e)
                     k++
                 }
             }
             "senc" -> {
-                parseSenc(t, bytes, p0, count)
+                if (pendingSenc != null) throw CencException("cenc: multiple senc boxes")
+                pendingSenc = Triple(bytes, p0, count)
                 b.rename("free")
             }
             "saiz" -> {
-                if (count < 4) throw CencException("cenc: bad saiz")
-                var p = 4
-                if (bytes[p0 + 3].toInt() and 1 != 0) p += 8
-                if (count < p + 5) throw CencException("cenc: bad saiz")
-                t.saizDefault = bytes[p0 + p].toInt() and 0xff
-                val n = be32(bytes, p0 + p + 1)
-                if (t.saizDefault == 0 && count >= p + 5 + n) {
-                    t.saizSizes = bytes.copyOfRange(p0 + p + 5, p0 + p + 5 + n.toInt())
+                if (count < 4) {
+                    t.auxError = t.auxError ?: "cenc: bad saiz"
+                } else {
+                    var p = 4
+                    if (bytes[p0 + 3].toInt() and 1 != 0) p += 8
+                    if (count.toLong() < p.toLong() + 5L) {
+                        t.auxError = t.auxError ?: "cenc: bad saiz"
+                    } else {
+                        val defaultSize = bytes[p0 + p].toInt() and 0xff
+                        val n = be32(bytes, p0 + p + 1)
+                        if (n > MAX_SAMPLE_COUNT) {
+                            t.auxError = t.auxError ?: "cenc: bad saiz sample count"
+                        } else {
+                            t.saizDefault = defaultSize
+                            t.saizSampleCount = n
+                            if (defaultSize == 0) {
+                                if (count.toLong() < p.toLong() + 5L + n) {
+                                    t.auxError = t.auxError ?: "cenc: saiz entries are short"
+                                } else {
+                                    val first = p0 + p + 5
+                                    t.saizSizes = bytes.copyOfRange(first, first + n.toInt())
+                                }
+                            }
+                        }
+                    }
                 }
                 b.rename("free")
             }
             "saio" -> {
-                if (count < 4) throw CencException("cenc: bad saio")
-                var p = 4
-                if (bytes[p0 + 3].toInt() and 1 != 0) p += 8
-                if (count < p + 4) throw CencException("cenc: bad saio")
-                val n = be32(bytes, p0 + p)
-                val w = if (bytes[p0].toInt() == 1) 8 else 4
-                var k = 0
-                while (k < n && p + 4 + w * k + w <= count) {
-                    val e = p0 + p + 4 + w * k
-                    t.saioOffsets += if (w == 4) be32(bytes, e) else be64(bytes, e)
-                    k++
+                if (count < 4) {
+                    t.auxError = t.auxError ?: "cenc: bad saio"
+                } else {
+                    var p = 4
+                    if (bytes[p0 + 3].toInt() and 1 != 0) p += 8
+                    if (count.toLong() < p.toLong() + 4L) {
+                        t.auxError = t.auxError ?: "cenc: bad saio"
+                    } else {
+                        val n = be32(bytes, p0 + p)
+                        val w = if (bytes[p0].toInt() == 1) 8 else 4
+                        if (n != 1L) {
+                            t.auxError = t.auxError ?: "cenc: expected one complete saio offset"
+                        } else if (count.toLong() < p.toLong() + 4L + w.toLong()) {
+                            t.auxError = t.auxError ?: "cenc: expected one complete saio offset"
+                        } else {
+                            val e = p0 + p + 4
+                            t.saioOffsets += if (w == 4) be32(bytes, e) else be64(bytes, e)
+                        }
+                    }
                 }
                 b.rename("free")
             }
         }
     }
-    if (!t.senc) readAux(t, bytes, moovOffset, fetch)
+    if (pendingSenc != null) {
+        val (sencBytes, sencAt, sencCount) = pendingSenc
+        parseSenc(t, sencBytes, sencAt, sencCount)
+    } else {
+        readAux(t, bytes, moovOffset, fetch)
+    }
     return addSamples(t, stsc)
 }
 
@@ -373,6 +472,10 @@ private fun parseSenc(t: Track, b: ByteArray, at: Int, count: Int) {
     t.senc = true
     val flags = be32(b, at) and 0xffffff
     val n = be32(b, at + 4)
+    if (n > MAX_SAMPLE_COUNT) throw CencException("cenc: senc sample count exceeds limit")
+    if (n != t.sizes.size.toLong()) {
+        throw CencException("cenc: senc sample count does not match stsz")
+    }
     readInfo(t, b, at + 8, count - 8, n, subsamples = flags and 2L != 0L, sizes = null)
 }
 
@@ -382,28 +485,61 @@ private fun parseSenc(t: Track, b: ByteArray, at: Int, count: Int) {
  * size, which says whether it has subsamples.
  */
 private fun readInfo(t: Track, b: ByteArray, base: Int, len: Int, n: Long, subsamples: Boolean, sizes: ((Int) -> Int)?) {
-    // Each sample takes a byte at least, or its IV is the constant one.
-    if (n < 0 || n > 50_000_000 || (t.ivSize > 0 && n > len)) throw CencException("cenc: sample info is short")
+    if (base < 0 || len < 0 || base.toLong() + len.toLong() > b.size.toLong()) {
+        throw CencException("cenc: sample info is outside buffer")
+    }
+    if (n < 0L || n > MAX_SAMPLE_COUNT) {
+        throw CencException("cenc: sample info count exceeds limit")
+    }
+    if (t.ivSize !in setOf(0, 8, 16)) throw CencException("cenc: invalid per-sample IV size")
+    val minBytesPerSample = t.ivSize + if (subsamples) 2 else 0
+    if (minBytesPerSample > 0 && n > len.toLong() / minBytesPerSample) {
+        throw CencException("cenc: sample info is short")
+    }
+    if (t.ivSize == 0 && t.constIV.size !in setOf(8, 16)) {
+        throw CencException("cenc: constant IV is missing or invalid")
+    }
+
     val count = n.toInt()
+    if (sizes != null) {
+        var total = 0L
+        for (k in 0 until count) {
+            val entrySize = sizes(k)
+            if (entrySize < t.ivSize ||
+                (entrySize > t.ivSize && entrySize < t.ivSize + 2) ||
+                total > len.toLong() - entrySize.toLong()
+            ) {
+                throw CencException("cenc: bad saiz entry size")
+            }
+            total += entrySize.toLong()
+        }
+        if (total != len.toLong()) throw CencException("cenc: saiz total does not match sample info")
+    }
+
     t.ivs = Array(count) { IV() }
     t.subs = arrayOfNulls(count)
     var p = 0
     for (k in 0 until count) {
         val start = p
+        val entrySize = sizes?.invoke(k)
+        val entryLimit = if (entrySize != null) start + entrySize else len
         if (t.ivSize > 0) {
-            if (p + t.ivSize > len) throw CencException("cenc: sample info is short")
+            if (p > entryLimit - t.ivSize) throw CencException("cenc: sample info is short")
             t.ivs[k] = IV.of(b, base + p, t.ivSize)
             p += t.ivSize
         } else {
             t.ivs[k] = IV.of(t.constIV, 0, t.constIV.size)
         }
-        var has = subsamples
-        if (sizes != null) has = sizes(k) > t.ivSize
+        val has = if (entrySize != null) entrySize > t.ivSize else subsamples
         if (has) {
-            if (p + 2 > len) throw CencException("cenc: subsample count is short")
+            if (p.toLong() + 2L > entryLimit.toLong()) {
+                throw CencException("cenc: subsample count is short")
+            }
             val m = be16(b, base + p)
             p += 2
-            if (p + 6 * m > len) throw CencException("cenc: subsamples are short")
+            if (p.toLong() + 6L * m.toLong() > entryLimit.toLong()) {
+                throw CencException("cenc: subsamples are short")
+            }
             val subs = LongArray(m * 2)
             for (j in 0 until m) {
                 subs[2 * j] = be16(b, base + p).toLong()
@@ -412,31 +548,56 @@ private fun readInfo(t: Track, b: ByteArray, base: Int, len: Int, n: Long, subsa
             }
             t.subs[k] = subs
         }
-        if (sizes != null) p = start + sizes(k)
+        if (entrySize != null) p = entryLimit
     }
+    if (p != len) throw CencException("cenc: sample info has trailing bytes")
 }
 
 /** Reads the sample info that saiz sizes and saio places, inside moov or through fetch. */
 private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) {
+    t.auxError?.let { throw CencException(it) }
     if (t.saioOffsets.size != 1) throw CencException("cenc: no sample encryption info")
     val n = t.sizes.size
     val saizDefault = t.saizDefault
     val saizSizes = t.saizSizes
     val ivSize = t.ivSize
+    if (t.saizSampleCount != n.toLong()) {
+        throw CencException("cenc: saiz sample count does not match stsz")
+    }
+    if (saizDefault == 0 && saizSizes.size != n) {
+        throw CencException("cenc: saiz sample-size table does not match stsz")
+    }
     val size: (Int) -> Int = { k ->
         when {
             saizDefault != 0 -> saizDefault
-            k < saizSizes.size -> saizSizes[k].toInt() and 0xff
-            else -> ivSize
+            k in saizSizes.indices -> saizSizes[k].toInt() and 0xff
+            else -> throw CencException("cenc: saiz sample size is missing")
         }
     }
     var total = 0L
-    for (k in 0 until n) total += size(k)
+    for (k in 0 until n) {
+        val itemSize = size(k).toLong()
+        if (itemSize < 0L || itemSize > MAX_AUX_SIZE_BYTES || total > MAX_AUX_SIZE_BYTES - itemSize) {
+            throw CencException("cenc: sample aux data exceeds 64 MiB")
+        }
+        total += itemSize
+    }
     val off = t.saioOffsets[0]
-    if (off >= moovOffset && off + total <= moovOffset + moov.size) {
+    if (off < 0L || off > Long.MAX_VALUE - total || moovOffset < 0L ||
+        moovOffset > Long.MAX_VALUE - moov.size.toLong()
+    ) {
+        throw CencException("cenc: bad saio offset")
+    }
+    val moovEnd = moovOffset + moov.size.toLong()
+    if (total == 0L) {
+        readInfo(t, ByteArray(0), 0, 0, n.toLong(), false, size)
+        return
+    }
+    if (off >= moovOffset && off <= moovEnd && total <= moovEnd - off) {
         readInfo(t, moov, (off - moovOffset).toInt(), total.toInt(), n.toLong(), false, size)
     } else if (fetch != null) {
         val b = fetch.read(off, total)
+        if (b.size.toLong() != total) throw CencException("cenc: short sample aux data")
         readInfo(t, b, 0, b.size, n.toLong(), false, size)
     } else {
         throw CencException("cenc: sample info is outside moov")
@@ -446,8 +607,8 @@ private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) 
 /** Places the track's samples in the file from its chunks. */
 private fun addSamples(t: Track, stsc: List<Long>): List<Sample> {
     if (stsc.isEmpty() || t.offsets.isEmpty()) throw CencException("cenc: no chunks")
-    if (t.ivs.size < t.sizes.size) {
-        throw CencException("cenc: ${t.ivs.size} IVs for ${t.sizes.size} samples")
+    if (t.ivs.size != t.sizes.size || t.subs.size != t.sizes.size) {
+        throw CencException("cenc: sample info count does not match stsz")
     }
     val out = ArrayList<Sample>(t.sizes.size)
     var k = 0
