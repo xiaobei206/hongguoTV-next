@@ -474,6 +474,15 @@ class MainActivity : ComponentActivity() {
         reply: (TvHandoffReply) -> Unit
     ) {
         runOnUiThread {
+            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                reply(
+                    TvHandoffReply(
+                        request.transferId, false, "电视页面已关闭，接力已中止",
+                        tvApp.handoffServer?.deviceId.orEmpty()
+                    )
+                )
+                return@runOnUiThread
+            }
             val model = tvApp.model
             if (model == null) {
                 reply(TvHandoffReply(
