@@ -224,6 +224,9 @@ class Player internal constructor(
     private val futures = LinkedHashMap<String, Future>(64, 0.75f, true)
     private var prefetchJob: Job? = null
     private var activeStreamUri: String? = null
+    private var foregroundTargetEpisodeId: String? = null
+    private var preparingPrefetchEpisodeId: String? = null
+    private var preparingPrefetchUri: String? = null
     private var prewarmNeedsResume = false
     var prewarmStatus by mutableStateOf("待命")
         private set
@@ -269,6 +272,7 @@ class Player internal constructor(
      * `paused`, it shows the episode there without playing it.
      */
     fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false) {
+        foregroundTargetEpisodeId = runCatching { app.seriesEntry(seriesID).episode(n)?.id }.getOrNull()
         prefetchJob?.cancel()
         prefetchJob = null
         if (seriesID != this.seriesID) clearPrefetchedStreams(exceptUri = activeStreamUri)
@@ -317,6 +321,7 @@ class Player internal constructor(
             state = PlayerState.Failed("没有第 $number 集")
             return
         }
+        foregroundTargetEpisodeId = ep.id
         if (!ep.playable) {
             state = PlayerState.Failed("这一集需要登录才能观看")
             return
@@ -569,6 +574,7 @@ class Player internal constructor(
     fun leave() {
         isPresented = false
         if (inPictureInPicture) return
+        foregroundTargetEpisodeId = null
         prefetchJob?.cancel()
         prefetchJob = null
         danmakuJob?.cancel()
@@ -816,8 +822,17 @@ class Player internal constructor(
     fun invalidateAfterDeviceReset() {
         prefetchJob?.cancel()
         prefetchJob = null
+        futures.values.forEach { future ->
+            if (future.outcome == null) future.result.cancel()
+        }
         futures.clear()
-        clearPrefetchedStreams(exceptUri = activeStreamUri)
+        foregroundTargetEpisodeId = if (isPresented) episodeID.takeIf { it.isNotBlank() } else null
+        val keepUri = if (isPresented) activeStreamUri else null
+        clearPrefetchedStreams(exceptUri = keepUri)
+        if (keepUri == null) {
+            activeStreamUri?.let(streams::releaseMemory)
+            activeStreamUri = null
+        }
         prewarmNeedsResume = true
         prewarmStatus = "匿名设备已更换，已清理预热缓存"
     }
@@ -894,15 +909,26 @@ class Player internal constructor(
                         val sources = mutableListOf(stream.url.trim())
                         if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
                         val uri = streams.register(sources, key, cacheId)
+                        preparingPrefetchEpisodeId = next.id
+                        preparingPrefetchUri = uri
                         try {
                             runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
                         } catch (e: CancellationException) {
-                            streams.releaseMemory(uri)
+                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) {
+                                streams.releaseMemory(uri)
+                            }
                             throw e
                         } catch (e: Exception) {
-                            streams.releaseMemory(uri)
+                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) {
+                                streams.releaseMemory(uri)
+                            }
                             debugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
                             continue
+                        } finally {
+                            if (preparingPrefetchUri == uri) {
+                                preparingPrefetchEpisodeId = null
+                                preparingPrefetchUri = null
+                            }
                         }
                         PrefetchedStream(result, preferredQuality, cacheId, uri)
                     }

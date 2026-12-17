@@ -485,51 +485,99 @@ class MainActivity : ComponentActivity() {
             model.player.play(request.seriesId, request.episode, request.positionMs / 1000.0)
             screen = TvScreen.PLAYER
 
-            lifecycleScope.launch {
-                val state = withTimeoutOrNull(34_000L) {
-                    snapshotFlow {
-                        Triple(
-                            model.player.state,
-                            model.player.isPresented,
-                            handoffGeneration == handoffToken &&
-                                model.player.seriesID == request.seriesId &&
-                                model.player.number == request.episode,
-                        )
-                    }.first { (playerState, presented, sameTask) ->
-                        !sameTask || !presented || playerState == PlayerState.Idle ||
-                            playerState == PlayerState.Playing || playerState is PlayerState.Failed
-                    }?.first
+            // Application-scoped playback work survives Activity teardown, so the TCP peer always receives a reply.
+            model.scope.launch {
+                var replied = false
+                fun sendOnce(value: TvHandoffReply) {
+                    if (replied) return
+                    replied = true
+                    runCatching { reply(value) }
                 }
-                val current = handoffGeneration == handoffToken &&
-                    model.player.isPresented &&
-                    model.player.seriesID == request.seriesId &&
-                    model.player.number == request.episode
                 val server = tvApp.handoffServer
-                val result = when {
-                    !current -> TvHandoffReply(
-                        request.transferId, false, "电视播放任务已被其他操作替代", server?.deviceId.orEmpty()
-                    )
-                    state == PlayerState.Playing -> TvHandoffReply(
-                        request.transferId, true, "电视已开始播放", server?.deviceId.orEmpty()
-                    )
-                    state is PlayerState.Failed -> {
-                        model.player.leave()
-                        TvHandoffReply(request.transferId, false, state.message, server?.deviceId.orEmpty())
+                try {
+                    val observed = withTimeoutOrNull(34_000L) {
+                        snapshotFlow {
+                            Triple(
+                                model.player.state,
+                                model.player.isPresented,
+                                handoffGeneration == handoffToken &&
+                                    model.player.seriesID == request.seriesId &&
+                                    model.player.number == request.episode,
+                            )
+                        }.first { (playerState, presented, sameTask) ->
+                            !sameTask || !presented || playerState == PlayerState.Idle ||
+                                playerState == PlayerState.Playing || playerState is PlayerState.Failed
+                        }
                     }
-                    else -> {
+                    val state = observed?.first
+                    val sameTarget = handoffGeneration == handoffToken &&
+                        model.player.seriesID == request.seriesId &&
+                        model.player.number == request.episode
+                    val current = sameTarget && model.player.isPresented
+                    val result = when {
+                        !sameTarget -> TvHandoffReply(
+                            request.transferId, false, "电视播放任务已被其他操作替代", server?.deviceId.orEmpty()
+                        )
+                        !current || state == PlayerState.Idle -> {
+                            if (screen == TvScreen.PLAYER) screen = playerReturnScreen
+                            TvHandoffReply(
+                                request.transferId, false, "电视已取消当前播放任务", server?.deviceId.orEmpty()
+                            )
+                        }
+                        state == PlayerState.Playing -> TvHandoffReply(
+                            request.transferId, true, "电视已开始播放", server?.deviceId.orEmpty()
+                        )
+                        state is PlayerState.Failed -> {
+                            model.player.leave()
+                            if (screen == TvScreen.PLAYER) screen = playerReturnScreen
+                            TvHandoffReply(request.transferId, false, state.message, server?.deviceId.orEmpty())
+                        }
+                        else -> {
+                            model.player.leave()
+                            if (screen == TvScreen.PLAYER) screen = playerReturnScreen
+                            TvHandoffReply(
+                                request.transferId, false, "电视加载视频超时",
+                                server?.deviceId.orEmpty()
+                            )
+                        }
+                    }
+                    sendOnce(result)
+                    Toast.makeText(
+                        applicationContext,
+                        if (result.accepted) "已接收手机接力播放" else "接力失败：${result.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    sendOnce(
+                        TvHandoffReply(request.transferId, false, "电视接力等待已取消", server?.deviceId.orEmpty())
+                    )
+                    throw cancelled
+                } catch (error: Exception) {
+                    if (handoffGeneration == handoffToken &&
+                        model.player.seriesID == request.seriesId &&
+                        model.player.number == request.episode &&
+                        screen == TvScreen.PLAYER
+                    ) {
                         model.player.leave()
+                        screen = playerReturnScreen
+                    }
+                    sendOnce(
                         TvHandoffReply(
-                            request.transferId, false, "电视加载视频超时",
+                            request.transferId, false,
+                            error.message ?: "电视确认播放结果时发生错误",
                             server?.deviceId.orEmpty()
                         )
+                    )
+                } finally {
+                    if (!replied) {
+                        sendOnce(
+                            TvHandoffReply(
+                                request.transferId, false, "电视页面已关闭，接力已中止",
+                                tvApp.handoffServer?.deviceId.orEmpty()
+                            )
+                        )
                     }
                 }
-                reply(result)
-                Toast.makeText(
-                    this@MainActivity,
-                    if (result.accepted) "已接收手机接力播放" else "接力失败：${result.message}",
-                    Toast.LENGTH_LONG
-                ).show()
             }
         }
     }
