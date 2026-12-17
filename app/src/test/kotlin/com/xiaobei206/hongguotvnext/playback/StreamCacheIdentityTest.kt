@@ -2,6 +2,7 @@ package com.xiaobei206.hongguotvnext.playback
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class StreamCacheIdentityTest {
@@ -36,6 +37,14 @@ class StreamCacheIdentityTest {
         assertNotEquals(original, streamCacheIdentityDigest("series|episode|720p", listOf(source), byteArrayOf(7, 8, 9, 11)))
         assertNotEquals(original, streamCacheIdentityDigest("series|episode|720p", listOf(otherEpisode), key))
         assertNotEquals(original, streamCacheIdentityDigest("series|episode|720p", listOf(source), null))
+    }
+
+    @Test
+    fun sourceIndexIsClampedWhenBackupListShrinks() {
+        assertEquals(0, clampStreamSourceIndex(1, 1))
+        assertEquals(1, clampStreamSourceIndex(9, 2))
+        assertEquals(0, clampStreamSourceIndex(-4, 2))
+        assertNull(clampStreamSourceIndex(1, 0))
     }
 
     @Test

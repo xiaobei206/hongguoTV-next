@@ -308,6 +308,51 @@ class CatalogTest {
     }
 
     @Test
+    fun playbackLabChangeWhilePausedResumesPrewarmOnPlaybackResume() = runTest {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        val model = testModel(backgroundScope, catalog, video)
+        catalog.playable("1", 3)
+        val player = model.player
+
+        player.play("1", 1)
+        runCurrent()
+        video.reports(TimeControl.PLAYING)
+        runCurrent()
+        video.reports(TimeControl.PAUSED)
+        runCurrent()
+
+        player.refreshPrewarmSettings()
+        assertEquals("设置已保存，等待播放稳定", player.prewarmStatus)
+
+        video.reports(TimeControl.PLAYING)
+        runCurrent()
+        assertTrue(
+            "恢复播放后必须重启预热，而不是停在设置保存等待状态",
+            player.prewarmStatus != "设置已保存，等待播放稳定",
+        )
+    }
+
+    @Test
+    fun manualDeviceResetResolvesPlaybackAgainInsteadOfUsingOldFuture() = runTest {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        val model = testModel(backgroundScope, catalog, video)
+        catalog.playable("1", 2)
+        val player = model.player
+
+        player.play("1", 1)
+        runCurrent()
+        assertEquals(1, catalog.calls.count { it == "resolve:1e1" })
+
+        player.retryWithFreshDevice()
+        runCurrent()
+
+        assertEquals(1, catalog.resetDeviceCalls)
+        assertEquals("更换匿名设备后必须重新解析播放资源", 2, catalog.calls.count { it == "resolve:1e1" })
+    }
+
+    @Test
     fun manualDeviceRefreshResetsBeforeRetryingTheCurrentEpisode() = runTest {
         val catalog = FakeCatalog()
         val video = FakeVideo()
