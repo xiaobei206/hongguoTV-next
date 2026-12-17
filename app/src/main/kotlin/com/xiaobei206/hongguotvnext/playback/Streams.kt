@@ -43,9 +43,10 @@ internal fun canonicalMediaCacheKey(raw: String): String {
         return runCatching { URLDecoder.decode(encodedName, "UTF-8") }.getOrDefault(encodedName)
     }
     val retained = parts.filterNot { queryName(it).lowercase(Locale.ROOT) in transientMediaQueryParameters }
-    if (retained.size == parts.size) return withoutFragment
     if (retained.isEmpty()) return base
-    val stable = retained.sortedWith(compareBy<String>({ queryName(it).lowercase(Locale.ROOT) }, { it }))
+    // Kotlin's stable sort preserves the order of repeated values for the same parameter.
+    val stable = retained.sortedBy { queryName(it).lowercase(Locale.ROOT) }
+    if (stable == parts && withoutFragment == raw) return raw
     return "$base?${stable.joinToString("&")}"
 }
 
