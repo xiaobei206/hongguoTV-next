@@ -227,7 +227,7 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
             throw CencException("cenc: bad box \"$type\" at $off")
         }
         if (type == "moov" && size > MAX_MOOV_SIZE_BYTES) {
-            throw CencException("cenc: moov box exceeds 64 MiB")
+            throw CencException("cenc: moov box exceeds 32 MiB")
         }
         if (type == "moov") {
             if (off + size <= head.size) {
@@ -266,7 +266,7 @@ internal fun findMoovUnknownLength(fetch: Fetch): Pair<Long, ByteArray> {
         }
         if (size < headerSize) throw CencException("cenc: bad box \"$type\" at $off")
         if (type == "moov") {
-            if (size > MAX_MOOV_SIZE_BYTES) throw CencException("cenc: moov box exceeds 64 MiB")
+            if (size > MAX_MOOV_SIZE_BYTES) throw CencException("cenc: moov box exceeds 32 MiB")
             val moov = fetch.read(off, size)
             if (moov.size.toLong() != size) throw CencException("cenc: short moov box")
             return off to moov
