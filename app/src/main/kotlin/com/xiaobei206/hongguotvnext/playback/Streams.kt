@@ -98,7 +98,7 @@ class StreamRegistry(
                 )
             }
             while (streams.size > 12) {
-                val oldest = streams.keys.first()
+                val oldest = streams.keys.firstOrNull { it != uri } ?: break
                 streams.remove(oldest)
                 mediaCache.releaseMemory(oldest)
             }
@@ -175,7 +175,7 @@ class StreamSource(
         for ((i, source) in sourceList.withIndex()) {
             try {
                 val (head, total) = read(source, 0, 64L shl 10)
-                mediaCache.recordContentLength(source, total)
+                mediaCache.recordContentLength(cacheKey, total)
                 val layout = key?.let { k ->
                     Layout.open(total, k) { off, n ->
                         if (off + n <= head.size) head.copyOfRange(off.toInt(), (off + n).toInt()) else read(source, off, n).first
@@ -240,7 +240,7 @@ class StreamSource(
         val ds = http.createDataSource()
         try {
             ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count).build())
-            val total = totalSize(ds.responseHeaders) ?: mediaCache.cachedContentLength(source)
+            val total = totalSize(ds.responseHeaders) ?: mediaCache.cachedContentLength(cacheKey)
                 ?: throw IOException("CDN 没有告知文件大小")
             val out = ByteArrayOutputStream(count.toInt().coerceAtMost(1 shl 20))
             val buf = ByteArray(32 shl 10)
@@ -266,6 +266,9 @@ class StreamSource(
         }
     }
 }
+
+internal fun clampStreamSourceIndex(index: Int, sourceCount: Int): Int? =
+    if (sourceCount <= 0) null else index.coerceIn(0, sourceCount - 1)
 
 /** The file's size, from the response to a range request, or to a request for the whole file. */
 private fun totalSize(headers: Map<String, List<String>>): Long? {
@@ -375,9 +378,14 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         val s = stream!!
         while (true) {
             closeUpstream()
+            val currentSources = s.sources
+            val sourceIndex = clampStreamSourceIndex(source, currentSources.size)
+                ?: throw IOException("没有可用的视频地址")
+            source = sourceIndex
+            val sourceUrl = currentSources[sourceIndex]
             val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
             try {
-                ds.open(DataSpec.Builder().setUri(s.sources[source]).setPosition(position).setLength(end - position).build())
+                ds.open(DataSpec.Builder().setUri(sourceUrl).setPosition(position).setLength(end - position).build())
                 upstream = ds
                 return
             } catch (e: IOException) {
@@ -390,11 +398,13 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     /** Whether to try the range once more, switching sources if there is another. */
     private fun again(): Boolean {
         val s = stream ?: return false
+        val currentSources = s.sources
+        val sourceIndex = clampStreamSourceIndex(source, currentSources.size) ?: return false
         if (tries >= 2 || Thread.currentThread().isInterrupted) return false
         registry.noteNetworkTrouble()
         tries++
         bytesSinceRetry = 0L
-        source = (source + 1) % s.sources.size
+        source = (sourceIndex + 1) % currentSources.size
         return true
     }
 

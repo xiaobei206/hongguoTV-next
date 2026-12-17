@@ -224,11 +224,17 @@ class Player internal constructor(
     private val futures = LinkedHashMap<String, Future>(64, 0.75f, true)
     private var prefetchJob: Job? = null
     private var activeStreamUri: String? = null
+    private var prewarmNeedsResume = false
     var prewarmStatus by mutableStateOf("待命")
         private set
     var prewarmEpisodes by mutableStateOf(emptyList<Int>())
         private set
-    private data class PrefetchedStream(val result: PlaybackResult, val quality: Int?, val uri: String)
+    private data class PrefetchedStream(
+        val result: PlaybackResult,
+        val quality: Int?,
+        val cacheId: String,
+        val uri: String,
+    )
     private val prefetchedStreams = LinkedHashMap<String, PrefetchedStream>()
     private var sleepJob: Job? = null
     private var ticker: Job? = null
@@ -265,6 +271,7 @@ class Player internal constructor(
     fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false) {
         prefetchJob?.cancel()
         prefetchJob = null
+        if (seriesID != this.seriesID) clearPrefetchedStreams(exceptUri = activeStreamUri)
         gen++
         if (seriesID != this.seriesID || n != number) {
             decoderFallbackTried = false
@@ -392,10 +399,12 @@ class Player internal constructor(
         }
         val sources = mutableListOf(s.url.trim())
         if (s.backupUrl.isNotBlank() && s.backupUrl != s.url) sources += s.backupUrl.trim()
-        val oldWarm = prefetchedStreams.remove(ep.id)
-        val warmed = oldWarm?.takeIf { it.result === r && it.quality == targetQuality }
-        if (oldWarm != null && warmed == null) streams.releaseMemory(oldWarm.uri)
         val cacheId = "${sp.id}|${ep.id}|${lines(s)}|${s.codec}|${s.width}x${s.height}|${s.bitrate}"
+        val oldWarm = prefetchedStreams.remove(ep.id)
+        val warmed = oldWarm?.takeIf {
+            it.result === r && it.quality == targetQuality && it.cacheId == cacheId
+        }
+        if (oldWarm != null && warmed == null && oldWarm.uri != activeStreamUri) streams.releaseMemory(oldWarm.uri)
         val uri = warmed?.uri ?: streams.register(sources, key, cacheId)
         activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
         activeStreamUri = uri
@@ -541,7 +550,7 @@ class Player internal constructor(
             try {
                 app.catalog.resetDevice()
                 if (gen != token) return@launch
-                futures.remove(ep.id)
+                invalidateAfterDeviceReset()
                 play(id, n, from)
             } catch (e: CancellationException) {
                 throw e
@@ -704,16 +713,19 @@ class Player internal constructor(
         val sp = page ?: return
         when (status) {
             TimeControl.PLAYING -> {
-                val resume = prewarmStatus == "播放已暂停，等待恢复" || prewarmStatus == "当前播放缓冲，预热暂缓"
                 val transitioned = state != PlayerState.Playing
                 if (transitioned) state = PlayerState.Playing
-                if (transitioned || resume) prefetch(sp)
+                if (transitioned || prewarmNeedsResume) {
+                    prewarmNeedsResume = false
+                    prefetch(sp)
+                }
             }
             TimeControl.WAITING -> if (state == PlayerState.Playing) {
                 state = PlayerState.Buffering
                 if (prefetchJob?.isActive == true) {
                     prefetchJob?.cancel()
                     prefetchJob = null
+                    prewarmNeedsResume = true
                     prewarmStatus = "当前播放缓冲，预热暂缓"
                 }
             }
@@ -722,6 +734,7 @@ class Player internal constructor(
                 if (prefetchJob?.isActive == true) {
                     prefetchJob?.cancel()
                     prefetchJob = null
+                    prewarmNeedsResume = true
                     prewarmStatus = "播放已暂停，等待恢复"
                 }
             }
@@ -792,6 +805,23 @@ class Player internal constructor(
         futures.remove(episodeID)
     }
 
+    private fun clearPrefetchedStreams(exceptUri: String? = activeStreamUri) {
+        val stale = prefetchedStreams.values.toList()
+        prefetchedStreams.clear()
+        stale.map { it.uri }.distinct().filter { it != exceptUri }.forEach(streams::releaseMemory)
+        prewarmEpisodes = emptyList()
+    }
+
+    /** Invalidate anything resolved with the previous anonymous-device identity. */
+    fun invalidateAfterDeviceReset() {
+        prefetchJob?.cancel()
+        prefetchJob = null
+        futures.clear()
+        clearPrefetchedStreams(exceptUri = activeStreamUri)
+        prewarmNeedsResume = true
+        prewarmStatus = "匿名设备已更换，已清理预热缓存"
+    }
+
     fun refreshPrewarmSettings() {
         prefetchJob?.cancel()
         prefetchJob = null
@@ -799,10 +829,14 @@ class Player internal constructor(
         streams.configure(app.playbackLab.config)
         val sp = page
         if (!app.playbackLab.config.prewarmEnabled) {
+            prewarmNeedsResume = false
+            clearPrefetchedStreams(exceptUri = activeStreamUri)
             prewarmStatus = "自动预热已关闭"
         } else if (sp != null && state == PlayerState.Playing && !paused && isPresented) {
+            prewarmNeedsResume = false
             prefetch(sp)
         } else {
+            prewarmNeedsResume = true
             prewarmStatus = "设置已保存，等待播放稳定"
         }
     }
@@ -838,23 +872,27 @@ class Player internal constructor(
                         continue
                     }
                     if (!prewarmStillValid(sp, currentNumber, currentGen) || expired(result.playback)) break
-                    val existing = prefetchedStreams[next.id]
-                    val warm = if (existing != null && existing.result === result && existing.quality == preferredQuality) {
+                    val playback = result.playback
+                    val stream = pickStream(playback.streams, preferredQuality) ?: continue
+                    if (stream.hls || stream.dash || playback.audioUrl.isNotEmpty()) continue
+                    var key: ByteArray? = null
+                    if (playback.protected || stream.protected) {
+                        val contentKey = result.contentKey ?: continue
+                        key = hexBytes(contentKey.key)
+                        if (key.size != 16) continue
+                    }
+                    val cacheId = "${sp.id}|${next.id}|${lines(stream)}|${stream.codec}|${stream.width}x${stream.height}|${stream.bitrate}"
+                    // Refresh insertion-order LRU on a cache hit and validate the exact selected stream.
+                    val existing = prefetchedStreams.remove(next.id)
+                    val warm = if (
+                        existing != null && existing.result === result &&
+                        existing.quality == preferredQuality && existing.cacheId == cacheId
+                    ) {
                         existing
                     } else {
-                        existing?.let { streams.releaseMemory(it.uri) }
-                        val playback = result.playback
-                        val stream = pickStream(playback.streams, preferredQuality) ?: continue
-                        if (stream.hls || stream.dash || playback.audioUrl.isNotEmpty()) continue
-                        var key: ByteArray? = null
-                        if (playback.protected || stream.protected) {
-                            val contentKey = result.contentKey ?: continue
-                            key = hexBytes(contentKey.key)
-                            if (key.size != 16) continue
-                        }
+                        if (existing != null && existing.uri != activeStreamUri) streams.releaseMemory(existing.uri)
                         val sources = mutableListOf(stream.url.trim())
                         if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
-                        val cacheId = "${sp.id}|${next.id}|${lines(stream)}|${stream.codec}|${stream.width}x${stream.height}|${stream.bitrate}"
                         val uri = streams.register(sources, key, cacheId)
                         try {
                             runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
@@ -866,14 +904,15 @@ class Player internal constructor(
                             debugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
                             continue
                         }
-                        PrefetchedStream(result, preferredQuality, uri)
+                        PrefetchedStream(result, preferredQuality, cacheId, uri)
                     }
                     prefetchedStreams[next.id] = warm
                     prepared += nextNumber to warm
                     prewarmEpisodes = prepared.map { it.first }
                     prewarmStatus = "已准备第 " + nextNumber + " 集的链接、文件信息和 CENC 布局"
+                    val protectedUris = prepared.mapTo(HashSet()) { it.second.uri }
                     while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
-                        val oldestId = prefetchedStreams.keys.first()
+                        val oldestId = prefetchedStreams.entries.firstOrNull { it.value.uri !in protectedUris }?.key ?: break
                         val stale = prefetchedStreams.remove(oldestId)
                         if (stale != null && stale.uri != activeStreamUri) streams.releaseMemory(stale.uri)
                     }
