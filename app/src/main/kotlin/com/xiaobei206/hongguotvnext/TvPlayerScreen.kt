@@ -246,6 +246,39 @@ internal fun TvPlayerScreen(
 
     DisposableEffect(relayDialogVisible, relayDiscovery, relayScanNonce) {
         if (relayDialogVisible) {
+            relayDevices = emptyList()
+            relayErrors = emptyList()
+            relaySendError = null
+            DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: opened series=${player.seriesID.orEmpty()} ep=${player.number}")
+            relayDiscovery.start(
+                changed = { found ->
+                    relayDevices = found
+                    val hasPhone = found.any { !it.isTv }
+                    val hasTv = found.any { it.isTv }
+                    relayErrors = relayErrors.filterNot { msg ->
+                        (hasPhone && msg.contains("手机")) || (hasTv && msg.contains("电视"))
+                    }
+                    DebugCenter.record(
+                        DebugCategory.APP_DATA,
+                        "接力弹窗: devices_updated total=${found.size} mobile=${found.count { !it.isTv }} tvs=${found.count { it.isTv }}",
+                    )
+                },
+                failed = { error ->
+                    if (error !in relayErrors) relayErrors = relayErrors + error
+                    DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: discovery_error=$error")
+                },
+            )
+        } else {
+            relayDiscovery.stop()
+        }
+        onDispose {
+            if (relayDialogVisible) {
+                DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: closed")
+            }
+            relayDiscovery.stop()
+        }
+    }
+    if (relayDialogVisible) {
         AlertDialog(
             onDismissRequest = { if (relaySendingDevice == null) relayDialogVisible = false },
             title = { Text("接力到设备") },
