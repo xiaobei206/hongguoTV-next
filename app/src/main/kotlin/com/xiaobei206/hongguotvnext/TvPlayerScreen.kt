@@ -135,7 +135,6 @@ internal fun TvPlayerScreen(
     var relayDevices by remember { mutableStateOf(emptyList<TvDevice>()) }
     var relayErrors by remember { mutableStateOf(emptyList<String>()) }
     var relaySendingDevice by remember { mutableStateOf<String?>(null) }
-    var relaySendingDevice by remember { mutableStateOf<String?>(null) }
     var relaySendError by remember { mutableStateOf<String?>(null) }
     var relayScanNonce by remember { mutableLongStateOf(0L) }
     var relayEchoBanner by remember { mutableStateOf<String?>(null) }
