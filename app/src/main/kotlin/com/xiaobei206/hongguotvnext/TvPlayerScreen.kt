@@ -681,7 +681,6 @@ internal fun TvPlayerScreen(
                                 val next = !diagnosticsVisible
                                 diagnosticsVisible = next
                                 PlaybackDiagnostics.setRealtimeEnabled(next)
-                                if (next) diagnosticSnapshot = PlaybackDiagnostics.snapshot()
                                 renewControlsTimeout()
                             }
                         )
