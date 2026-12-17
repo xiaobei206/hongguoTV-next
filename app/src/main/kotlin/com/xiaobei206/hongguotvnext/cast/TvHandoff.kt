@@ -183,8 +183,10 @@ class TvDiscovery(context: Context) {
                     if (completed.compareAndSet(false, true)) {
                         resolveTimeoutTasks.remove(resolveKey, timeoutTask)
                         resolveCompletions.remove(resolveKey, completed)
-                        resolving.remove(resolveKey)
-                        Log.w(TAG, "Resolve timed out: ${serviceInfo.serviceName}")
+                        if (generation == discoveryGeneration) {
+                            resolving.remove(resolveKey)
+                            Log.w(TAG, "Resolve timed out: ${serviceInfo.serviceName}")
+                        }
                     }
                 }
                 resolveTimeoutTasks[resolveKey] = timeoutTask
@@ -196,8 +198,8 @@ class TvDiscovery(context: Context) {
                             mainHandler.removeCallbacks(timeoutTask)
                             resolveTimeoutTasks.remove(resolveKey, timeoutTask)
                             resolveCompletions.remove(resolveKey, completed)
-                            resolving.remove(resolveKey)
                             if (generation != discoveryGeneration) return
+                            resolving.remove(resolveKey)
                             Log.d(TAG, "Resolve failed: ${info.serviceName} ($errorCode)")
                         }
 
@@ -206,8 +208,8 @@ class TvDiscovery(context: Context) {
                             mainHandler.removeCallbacks(timeoutTask)
                             resolveTimeoutTasks.remove(resolveKey, timeoutTask)
                             resolveCompletions.remove(resolveKey, completed)
-                            resolving.remove(resolveKey)
                             if (generation != discoveryGeneration) return
+                            resolving.remove(resolveKey)
                             val host = info.host?.hostAddress ?: return
                             val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
                             val device = TvDevice(
@@ -233,8 +235,8 @@ class TvDiscovery(context: Context) {
                         mainHandler.removeCallbacks(timeoutTask)
                         resolveTimeoutTasks.remove(resolveKey, timeoutTask)
                         resolveCompletions.remove(resolveKey, completed)
-                        resolving.remove(resolveKey)
                         if (generation == discoveryGeneration) {
+                            resolving.remove(resolveKey)
                             Log.w(TAG, "Unable to resolve ${serviceInfo.serviceName}", e)
                         }
                     }
@@ -242,6 +244,7 @@ class TvDiscovery(context: Context) {
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
+                if (generation != discoveryGeneration) return
                 val resolveKey = "$deviceType|${serviceInfo.serviceName}"
                 resolveCompletions.remove(resolveKey)?.set(true)
                 resolveTimeoutTasks.remove(resolveKey)?.let(mainHandler::removeCallbacks)
@@ -253,6 +256,10 @@ class TvDiscovery(context: Context) {
             override fun onDiscoveryStopped(serviceType: String) = Unit
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                if (generation != discoveryGeneration) {
+                    discoveryListeners.remove(this)
+                    return
+                }
                 onError?.invoke("无法搜索${if (deviceType == "phone") "手机" else "电视"}（错误 $errorCode）")
                 runCatching { manager.stopServiceDiscovery(this) }
                 discoveryListeners.remove(this)
@@ -268,7 +275,7 @@ class TvDiscovery(context: Context) {
             manager.discoverServices(expectedServiceType, NsdManager.PROTOCOL_DNS_SD, listener)
         } catch (e: Exception) {
             discoveryListeners.remove(listener)
-            onError?.invoke(e.message ?: "无法启动局域网搜索")
+            if (generation == discoveryGeneration) onError?.invoke(e.message ?: "无法启动局域网搜索")
         }
     }
 
