@@ -1,5 +1,9 @@
 package com.xiaobei206.hongguotvnext
 
+import com.xiaobei206.hongguotvnext.cast.RelayDeviceNames
+import com.xiaobei206.hongguotvnext.cast.isExpectedHandoffResponder
+import com.xiaobei206.hongguotvnext.cast.isSelfHandoffService
+import com.xiaobei206.hongguotvnext.cast.parseLegacyHandoffIdentityReply
 import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,4 +70,72 @@ class DiagnosticsImprovementTest {
         assertTrue(summary.contains("decoder=OMX.MS.HEVC.Decoder(hw=true)"))
         assertFalse(summary.contains("[0, 0, 0"))
     }
+
+    @Test
+    fun selfServiceDetectionWorksWhenAndroid6DropsTxtRecords() {
+        assertTrue(
+            isSelfHandoffService(
+                deviceType = "tv",
+                resolvedDeviceId = "",
+                serviceName = "hongguoTV-2585",
+                selfDeviceId = "uuid-tv-self",
+                selfServiceName = "hongguoTV-2585",
+            ),
+        )
+        assertFalse(
+            isSelfHandoffService(
+                deviceType = "phone",
+                resolvedDeviceId = "",
+                serviceName = "kaixinguo-476defc5",
+                selfDeviceId = "uuid-tv-self",
+                selfServiceName = "hongguoTV-2585",
+            ),
+        )
+    }
+
+    @Test
+    fun responderVerificationAllowsUnavailableExpectedIdButStillRejectsKnownMismatch() {
+        assertTrue(isExpectedHandoffResponder("", "real-phone-uuid"))
+        assertTrue(isExpectedHandoffResponder("real-phone-uuid", "real-phone-uuid"))
+        assertTrue(isExpectedHandoffResponder("real-phone-uuid", ""))
+        assertFalse(isExpectedHandoffResponder("phone-a-uuid", "phone-b-uuid"))
+    }
+
+    @Test
+    fun emptyTxtPhoneFallsBackToServiceNameAndHostInsteadOfDuplicatePhoneLabel() {
+        val name = RelayDeviceNames.discoveredDisplayName(
+            label = "",
+            manufacturer = "",
+            model = "",
+            isPhone = true,
+            serviceName = "kaixinguo-476defc5",
+        )
+        val detail = RelayDeviceNames.detail(
+            displayName = name,
+            manufacturer = "",
+            model = "",
+            shortCode = "",
+            isPhone = true,
+            host = "192.168.60.24",
+        )
+        assertEquals("开心果 (476defc5)", name)
+        assertEquals("192.168.60.24", detail)
+    }
+
+    @Test
+    fun identityProbeReplyMustEchoRequestIdAndContainRealDeviceId() {
+        val reply = org.json.JSONObject()
+            .put("protocol", 1)
+            .put("type", "play_ack")
+            .put("transferId", "probe-123")
+            .put("deviceId", "real-phone-uuid")
+            .put("accepted", false)
+            .put("message", "接力请求无效")
+            .toString()
+        assertEquals("real-phone-uuid", parseLegacyHandoffIdentityReply(reply, "probe-123"))
+        assertTrue(runCatching { parseLegacyHandoffIdentityReply(reply, "wrong-probe") }.isFailure)
+        val missingIdentity = org.json.JSONObject(reply).put("deviceId", "").toString()
+        assertTrue(runCatching { parseLegacyHandoffIdentityReply(missingIdentity, "probe-123") }.isFailure)
+    }
+
 }

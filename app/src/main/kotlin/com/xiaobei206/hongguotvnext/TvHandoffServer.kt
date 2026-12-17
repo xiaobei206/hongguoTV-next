@@ -100,6 +100,10 @@ class TvHandoffServer(context: Context) {
             prefs.edit().putString("short_code", it).apply()
         }
 
+    /** Actual NSD service name, with the stable expected name as an early-start fallback. */
+    val advertisedServiceName: String
+        get() = activeServiceName.ifBlank { "hongguoTV-$shortCode" }
+
     @Volatile
     var displayName: String = prefs.getString("display_name", null)?.takeIf { it.isNotBlank() }
         ?: defaultDisplayName()

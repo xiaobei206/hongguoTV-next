@@ -1,8 +1,13 @@
-## 当前正式版本：v0.1.66 · OpenHongGuo SDK v1.1.3
+## 当前候选版本：v0.1.67 · OpenHongGuo SDK v1.1.3
 
 - 修复方案 A 在暂停/切后台超过一次轮询间隔后丢失队列等待器的问题；暂停、缓冲时等待器保留，恢复播放后按有效片尾提前量入队。
 - 统一 near_end 队列提前量和状态文案，避免下一集同时被 RAM 正文预取与 Media3 队列读取；跨季切入时回收旧季预热 URI。
 - 保留自有 OpenHongGuo v1.1.3、CENC/Range、Media3、API 23、NYHS-360A 定向 SurfaceView/同步队列策略及正式签名校验。真实电视连续播放仍需目标设备验收。
+
+### v0.1.67 候选修复
+
+- 兼容 Android 6.0 上可能出现的 mDNS TXT 属性缺失：不再将服务名当作设备 UUID；通过服务名过滤本机。
+- 仅当手机 UUID 缺失时，先发不触发播放的身份探测，再提交真实播放任务；无型号时以服务名后缀和 IP 标识目标。
 
 <p align="center">
   <img src="app/src/main/res/drawable-nodpi/tv_brand_banner.webp" alt="红果 TV Next" width="640">

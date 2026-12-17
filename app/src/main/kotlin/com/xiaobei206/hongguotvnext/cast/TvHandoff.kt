@@ -38,7 +38,14 @@ data class TvDevice(
 ) {
     val key: String get() = "$deviceType:" + deviceId.ifBlank { serviceName }
     val detail: String
-        get() = RelayDeviceNames.detail(displayName, manufacturer, model, shortCode, deviceType == "phone")
+        get() = RelayDeviceNames.detail(
+            displayName = displayName,
+            manufacturer = manufacturer,
+            model = model,
+            shortCode = shortCode,
+            isPhone = deviceType == "phone",
+            host = host,
+        )
 }
 
 data class TvHandoffPayload(
@@ -83,6 +90,53 @@ private inline fun handoffDebug(message: () -> String) {
     if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
         DebugCenter.record(DebugCategory.APP_DATA, "接力: ${message()}")
     }
+}
+
+/** Service-name identity is the safe fallback on Android versions that return no mDNS TXT attributes. */
+internal fun isSelfHandoffService(
+    deviceType: String,
+    resolvedDeviceId: String,
+    serviceName: String,
+    selfDeviceId: String?,
+    selfServiceName: String?,
+): Boolean {
+    if (!selfDeviceId.isNullOrBlank() &&
+        resolvedDeviceId.isNotBlank() &&
+        resolvedDeviceId == selfDeviceId
+    ) {
+        return true
+    }
+    return deviceType == "tv" &&
+        !selfServiceName.isNullOrBlank() &&
+        serviceName.equals(selfServiceName, ignoreCase = true)
+}
+
+/** Preserve strict identity checks when available; transfer IDs are still checked independently. */
+internal fun isExpectedHandoffResponder(
+    expectedDeviceId: String,
+    respondingDeviceId: String,
+): Boolean =
+    expectedDeviceId.isBlank() ||
+        respondingDeviceId.isBlank() ||
+        respondingDeviceId == expectedDeviceId
+
+/**
+ * Reads the stable identity from the phone's ordinary rejection reply to a non-play
+ * probe. Existing receiver implementations reply with their device ID before they
+ * ever dispatch a play task, so this remains compatible without a phone-side update.
+ */
+internal fun parseLegacyHandoffIdentityReply(line: String, expectedProbeId: String): String {
+    val reply = JSONObject(line)
+    if (reply.optInt("protocol", -1) != TvHandoffPayload.PROTOCOL_VERSION ||
+        reply.optString("type") != "play_ack"
+    ) {
+        throw IOException("手机身份探测返回了不兼容的回执")
+    }
+    if (reply.optString("transferId") != expectedProbeId) {
+        throw IOException("手机身份探测回执编号不匹配")
+    }
+    return reply.optString("deviceId").trim().takeIf { it.isNotBlank() }
+        ?: throw IOException("手机身份探测回执未包含设备身份")
 }
 
 /** Latest outbound handoff result, persisted so diagnostics can inspect it after the chooser closes. */
@@ -185,7 +239,11 @@ class TvHandoffException(
     cause: Throwable? = null,
 ) : Exception(message, cause)
 
-class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
+class TvDiscovery(
+    context: Context,
+    private val selfDeviceId: String? = null,
+    private val selfServiceName: String? = null,
+) {
     companion object {
         const val SERVICE_TYPE = "_hongguotv._tcp."
         const val PHONE_SERVICE_TYPE = "_kaixinguo-handoff._tcp."
@@ -395,10 +453,12 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
                     if (device != null) {
                         devices[device.key] = device
                         changed = true
+                        val txtCount = runCatching { info.attributes.size }.getOrDefault(-1)
                         handoffDebug {
                             "nsd_resolved type=${device.deviceType} name=${device.serviceName} " +
                                 "host=${device.host} port=${device.port} label=${device.displayName} " +
-                                "code=${device.shortCode.ifBlank { "none" }} device_fp=${DebugCenter.shortFingerprint(device.deviceId)}"
+                                "code=${device.shortCode.ifBlank { "none" }} " +
+                                "device_fp=${DebugCenter.shortFingerprint(device.deviceId)} txt_count=$txtCount"
                         }
                     }
                 } else if (info != null) {
@@ -429,9 +489,13 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
             handoffDebug { "nsd_resolve_discarded reason=invalid_port type=$deviceType name=${info.serviceName} port=${info.port}" }
             return null
         }
-        val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
-        if (!selfDeviceId.isNullOrBlank() && deviceId == selfDeviceId) {
-            handoffDebug { "nsd_resolve_discarded reason=self_device type=$deviceType name=${info.serviceName}" }
+        // Keep identity genuinely absent if this Android build drops all mDNS TXT attributes.
+        val deviceId = attribute(info, "deviceid")
+        if (isSelfHandoffService(deviceType, deviceId, info.serviceName, selfDeviceId, selfServiceName)) {
+            val txtCount = runCatching { info.attributes.size }.getOrDefault(-1)
+            handoffDebug {
+                "nsd_resolve_discarded reason=self_device type=$deviceType name=${info.serviceName} txt_count=$txtCount"
+            }
             return null
         }
         return TvDevice(
@@ -509,13 +573,36 @@ internal fun readBoundedUtf8Line(input: InputStream, maxBytes: Int): String? {
     }
 }
 
+private fun resolvePhoneDeviceId(device: TvDevice, probeId: String): String {
+    val socket = Socket()
+    try {
+        socket.tcpNoDelay = true
+        socket.connect(InetSocketAddress(device.host, device.port), 4_000)
+        socket.soTimeout = 3_000
+        val request = JSONObject()
+            .put("protocol", TvHandoffPayload.PROTOCOL_VERSION)
+            .put("type", "device_info")
+            .put("transferId", probeId)
+            .put("targetDeviceId", "")
+            .toString() + "\n"
+        socket.getOutputStream().write(request.toByteArray(Charsets.UTF_8))
+        socket.getOutputStream().flush()
+        val reply = readBoundedUtf8Line(socket.getInputStream(), 8_192)
+            ?: throw IOException("手机身份探测没有收到回执")
+        return parseLegacyHandoffIdentityReply(reply, probeId)
+    } finally {
+        runCatching { socket.close() }
+    }
+}
+
 object TvHandoffClient {
 
     suspend fun send(device: TvDevice, payload: TvHandoffPayload): TvHandoffResponse =
         withContext(Dispatchers.IO) {
             val transferId = UUID.randomUUID().toString()
             val transferFp = DebugCenter.shortFingerprint(transferId)
-            val targetFp = DebugCenter.shortFingerprint(device.deviceId)
+            var targetDeviceId = device.deviceId.trim()
+            var targetFp = DebugCenter.shortFingerprint(targetDeviceId)
             val peerLabel = if (device.deviceType == "phone") "手机" else "电视"
             val startedAt = SystemClock.elapsedRealtime()
             val socket = Socket()
@@ -526,12 +613,34 @@ object TvHandoffClient {
                     "series=${payload.seriesId} ep=${payload.episode} pos_ms=${payload.positionMs}"
             }
             try {
+                if (targetDeviceId.isBlank() && device.deviceType == "phone") {
+                    val probeId = UUID.randomUUID().toString()
+                    val probeStartedAt = SystemClock.elapsedRealtime()
+                    handoffDebug {
+                        "identity_probe_start type=phone service=${device.serviceName} host=${device.host} " +
+                            "port=${device.port} probe_fp=${DebugCenter.shortFingerprint(probeId)}"
+                    }
+                    targetDeviceId = try {
+                        resolvePhoneDeviceId(device, probeId)
+                    } catch (error: Exception) {
+                        handoffDebug {
+                            "identity_probe_failed elapsed_ms=${(SystemClock.elapsedRealtime() - probeStartedAt).coerceAtLeast(0L)} " +
+                                "error_types=${DebugCenter.errorTypeChain(error)} probe_fp=${DebugCenter.shortFingerprint(probeId)}"
+                        }
+                        throw TvHandoffException("无法读取手机接力身份，尚未发送播放任务", false, error)
+                    }
+                    targetFp = DebugCenter.shortFingerprint(targetDeviceId)
+                    handoffDebug {
+                        "identity_probe_done elapsed_ms=${(SystemClock.elapsedRealtime() - probeStartedAt).coerceAtLeast(0L)} " +
+                            "target_fp=$targetFp probe_fp=${DebugCenter.shortFingerprint(probeId)}"
+                    }
+                }
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(device.host, device.port), 4_000)
                 val connectMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
                 handoffDebug { "tcp_connected host=${device.host} port=${device.port} elapsed_ms=$connectMs transfer_fp=$transferFp" }
                 socket.soTimeout = 42_000
-                val body = payload.toJson(transferId, device.deviceId).toString() + "\n"
+                val body = payload.toJson(transferId, targetDeviceId).toString() + "\n"
                 val encoded = body.toByteArray(Charsets.UTF_8)
                 socket.getOutputStream().write(encoded)
                 socket.getOutputStream().flush()
@@ -548,7 +657,7 @@ object TvHandoffClient {
                 val reply = JSONObject(line)
                 val transferMatch = reply.optString("transferId") == transferId
                 val respondingDevice = reply.optString("deviceId")
-                val deviceMatch = respondingDevice.isBlank() || respondingDevice == device.deviceId
+                val deviceMatch = isExpectedHandoffResponder(targetDeviceId, respondingDevice)
                 val accepted = reply.optBoolean("accepted", false)
                 val message = reply.optString("message").ifBlank {
                     if (accepted) "目标${peerLabel}已接受接力任务" else "目标${peerLabel}无法播放该内容"
@@ -606,7 +715,7 @@ object TvHandoffClient {
 
 
 /** Human-friendly peer names; the existing relay ID and short code remain unchanged. */
-private object RelayDeviceNames {
+internal object RelayDeviceNames {
     private val modelNames = mapOf(
         "22041211AC" to "Redmi K50",
         "22011211C" to "Redmi K50 Pro",
@@ -635,25 +744,53 @@ private object RelayDeviceNames {
         return modelNames[normalized] ?: modelNames[normalized.substringAfterLast(' ').trim()]
     }
 
+    private fun friendlyPhoneServiceName(serviceName: String): String {
+        val clean = serviceName.trim()
+        if (clean.isBlank()) return "未知设备"
+        return when {
+            clean.startsWith("kaixinguo-", ignoreCase = true) -> {
+                val suffix = clean.substringAfter('-', "").trim()
+                if (suffix.isNotEmpty()) "开心果 ($suffix)" else "开心果"
+            }
+            clean.startsWith("beixiaoguo-", ignoreCase = true) -> {
+                val suffix = clean.substringAfter('-', "").trim()
+                if (suffix.isNotEmpty()) "贝小果 ($suffix)" else "贝小果"
+            }
+            else -> clean
+        }
+    }
+
     fun discoveredDisplayName(label: String, manufacturer: String, model: String, isPhone: Boolean, serviceName: String): String {
         if (!isPhone) return label.trim().ifBlank { serviceName }
         val cleanLabel = label.trim()
-        val generic = setOf("", "开心果 Android", "贝小果 Android", "贝小果 iOS", "贝小果 iOS 16.1", "iPhone/iPad", "Android 手机")
-        if (cleanLabel !in generic) return cleanLabel
+        val generic = setOf(
+            "", "开心果 Android", "贝小果 Android", "贝小果 iOS", "贝小果 iOS 16.1",
+            "iPhone/iPad", "Android 手机", "手机", "Phone", "Android Phone",
+        ).map { it.lowercase(Locale.ROOT) }.toSet()
+        if (cleanLabel.isNotBlank() && cleanLabel.lowercase(Locale.ROOT) !in generic) return cleanLabel
         return mappedModel(model)
-            ?: model.trim().takeIf { it.isNotBlank() && it !in generic }
-            ?: cleanLabel.takeIf { it.isNotBlank() }
-            ?: manufacturer.trim().takeIf { it.isNotBlank() }?.let { "$it 手机" }
-            ?: "手机"
+            ?: model.trim().takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in generic }
+            ?: manufacturer.trim().takeIf { it.isNotBlank() && it.lowercase(Locale.ROOT) !in generic }
+                ?.let { "$it 手机" }
+            ?: friendlyPhoneServiceName(serviceName)
     }
 
-    fun detail(displayName: String, manufacturer: String, model: String, shortCode: String, isPhone: Boolean): String {
+    fun detail(
+        displayName: String,
+        manufacturer: String,
+        model: String,
+        shortCode: String,
+        isPhone: Boolean,
+        host: String = "",
+    ): String {
         val code = shortCode.trim().takeIf { it.isNotEmpty() }?.let { "编号 $it" }
-        if (isPhone) return code.orEmpty()
+        val cleanHost = host.trim().takeIf { it.isNotEmpty() }
+        if (isPhone) return code ?: cleanHost.orEmpty()
         return listOf(
             manufacturer.trim().takeIf { it.isNotEmpty() },
             model.trim().takeIf { it.isNotEmpty() && !it.equals(displayName, ignoreCase = true) },
             code,
+            if (code == null) cleanHost else null,
         ).filterNotNull().joinToString(" · ")
     }
 }

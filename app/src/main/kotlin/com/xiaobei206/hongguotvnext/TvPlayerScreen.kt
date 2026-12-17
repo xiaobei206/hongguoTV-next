@@ -107,11 +107,14 @@ internal fun TvPlayerScreen(
     onBack: () -> Unit,
     calibration: DisplayCalibration,
     selfDeviceId: String? = null,
+    selfServiceName: String? = null,
 ) {
     val player = model.player
     val context = LocalContext.current
     val applicationContext = context.applicationContext
-    val relayDiscovery = remember(context, selfDeviceId) { TvDiscovery(context, selfDeviceId) }
+    val relayDiscovery = remember(context, selfDeviceId, selfServiceName) {
+        TvDiscovery(context, selfDeviceId, selfServiceName)
+    }
     val rootFocus = remember { FocusRequester() }
     val pauseFocus = remember { FocusRequester() }
     val retryFocus = remember { FocusRequester() }

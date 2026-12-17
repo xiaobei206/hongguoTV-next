@@ -304,7 +304,8 @@ class MainActivity : ComponentActivity() {
                             exo = tvApp.video.exo,
                             onBack = { goBack(model) },
                             calibration = displayCalibration,
-                            selfDeviceId = tvApp.handoffServer?.deviceId
+                            selfDeviceId = tvApp.handoffServer?.deviceId,
+                            selfServiceName = tvApp.handoffServer?.advertisedServiceName,
                         )
                     } else StartupProblem(tvApp.startupError)
                     TvScreen.DEVICE -> DeviceScreen(

@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.SystemClock
 import com.xiaobei206.hongguotvnext.cast.TvDiscovery
 import com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord
+import com.xiaobei206.hongguotvnext.cast.isSelfHandoffService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.InetSocketAddress
@@ -52,6 +53,7 @@ internal object HandoffSelfCheck {
         val label: String,
         val shortCode: String,
         val deviceFp: String,
+        val txtCount: Int,
         val isSelf: Boolean,
     )
 
@@ -64,6 +66,7 @@ internal object HandoffSelfCheck {
     private fun runLocked(context: Context, server: TvHandoffServer?): String {
         val startedAt = SystemClock.elapsedRealtime()
         val selfDeviceId = server?.deviceId
+        val selfServiceName = server?.advertisedServiceName
         val lastInboundPhoneHost = TvHandoffServer.lastHandoffPhoneHost(context)
         val lastOutbound = TvHandoffResultRecord.load(context)
 
@@ -135,9 +138,10 @@ internal object HandoffSelfCheck {
                             timeoutThread.interrupt()
                             val host = info.host?.hostAddress.orEmpty()
                             val port = info.port
-                            val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
+                            val rawDeviceId = attribute(info, "deviceid")
                             val label = attribute(info, "label").ifBlank { info.serviceName }
                             val code = attribute(info, "code")
+                            val txtCount = runCatching { info.attributes.size }.getOrDefault(-1)
                             synchronized(resolveLock) {
                                 if (host.isBlank() || port !in 1..65535) {
                                     resolveErrors += "${next.deviceType}/${info.serviceName}:invalid_endpoint(host_present=${host.isNotBlank()},port=$port)"
@@ -149,8 +153,15 @@ internal object HandoffSelfCheck {
                                         port = port,
                                         label = label,
                                         shortCode = code,
-                                        deviceFp = DebugCenter.shortFingerprint(deviceId),
-                                        isSelf = !selfDeviceId.isNullOrBlank() && deviceId == selfDeviceId,
+                                        deviceFp = DebugCenter.shortFingerprint(rawDeviceId),
+                                        txtCount = txtCount,
+                                        isSelf = isSelfHandoffService(
+                                            deviceType = next.deviceType,
+                                            resolvedDeviceId = rawDeviceId,
+                                            serviceName = info.serviceName,
+                                            selfDeviceId = selfDeviceId,
+                                            selfServiceName = selfServiceName,
+                                        ),
                                     )
                                 }
                                 finishResolveLocked(next.key)
@@ -295,7 +306,7 @@ internal object HandoffSelfCheck {
                     }
                     val code = peer.shortCode.ifBlank { "none" }
                     appendLine(
-                        "  - [${peer.deviceType}] ${peer.label} (service=${peer.serviceName}, code=$code, fp=${peer.deviceFp}) " +
+                        "  - [${peer.deviceType}] ${peer.label} (service=${peer.serviceName}, code=$code, fp=${peer.deviceFp}, txt_count=${peer.txtCount}) " +
                             "-> ${peer.host}:${peer.port} · TCP=$probe",
                     )
                 }
