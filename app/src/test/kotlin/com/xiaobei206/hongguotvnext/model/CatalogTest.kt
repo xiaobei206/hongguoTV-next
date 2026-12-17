@@ -399,6 +399,17 @@ class CatalogTest {
         val released: CopyOnWriteArrayList<String>,
     )
 
+    /** Pumps the test dispatcher while the I/O worker returns from Stream.prepare(). */
+    private fun kotlinx.coroutines.test.TestScope.awaitQueueReady(video: FakeVideo) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (video.queued.isEmpty() && System.nanoTime() < deadline) {
+            runCurrent()
+            if (video.queued.isEmpty()) Thread.sleep(5)
+        }
+        runCurrent()
+        assertTrue("预热完成后队列应已入队", video.queued.isNotEmpty())
+    }
+
     private suspend fun kotlinx.coroutines.test.TestScope.preparedQueueFixture(): QueueFixture {
         val catalog = FakeCatalog()
         val video = FakeVideo()
@@ -423,7 +434,7 @@ class CatalogTest {
         video.reports(TimeControl.PLAYING)
         runCurrent()
         assertTrue("下一集播放资源应该预热成功", preparedNext.await(3, TimeUnit.SECONDS))
-        runCurrent()
+        awaitQueueReady(video)
         return QueueFixture(catalog, video, model, released)
     }
 
@@ -467,7 +478,7 @@ class CatalogTest {
         video.reports(TimeControl.PLAYING)
         runCurrent()
         assertTrue("跨季下一集应等待并预热第 2 季第 1 集", preparedNext.await(3, TimeUnit.SECONDS))
-        runCurrent()
+        awaitQueueReady(video)
         return QueueFixture(catalog, video, model, released)
     }
 
