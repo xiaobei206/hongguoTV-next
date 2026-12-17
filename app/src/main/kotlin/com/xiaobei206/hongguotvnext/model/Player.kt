@@ -395,7 +395,8 @@ class Player internal constructor(
         val oldWarm = prefetchedStreams.remove(ep.id)
         val warmed = oldWarm?.takeIf { it.result === r && it.quality == targetQuality }
         if (oldWarm != null && warmed == null) streams.releaseMemory(oldWarm.uri)
-        val uri = warmed?.uri ?: streams.register(sources, key)
+        val cacheId = "${sp.id}|${ep.id}|${lines(s)}|${s.codec}|${s.width}x${s.height}|${s.bitrate}"
+        val uri = warmed?.uri ?: streams.register(sources, key, cacheId)
         activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
         activeStreamUri = uri
         val qualityCodecs = sourcesAvailable
@@ -853,7 +854,8 @@ class Player internal constructor(
                         }
                         val sources = mutableListOf(stream.url.trim())
                         if (stream.backupUrl.isNotBlank() && stream.backupUrl != stream.url) sources += stream.backupUrl.trim()
-                        val uri = streams.register(sources, key)
+                        val cacheId = "${sp.id}|${next.id}|${lines(stream)}|${stream.codec}|${stream.width}x${stream.height}|${stream.bitrate}"
+                        val uri = streams.register(sources, key, cacheId)
                         try {
                             runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
                         } catch (e: CancellationException) {
