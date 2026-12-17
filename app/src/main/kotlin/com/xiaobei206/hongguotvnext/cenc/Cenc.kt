@@ -196,7 +196,7 @@ internal class Sample(
  * findMoov walks the top-level boxes until it finds moov, which faststart
  * files keep before mdat and others after it.
  */
-internal const val MAX_MOOV_BYTES = 32L shl 20
+internal const val MAX_MOOV_BYTES = 32L * 1024L * 1024L
 private const val MAX_MOOV_SIZE_BYTES = MAX_MOOV_BYTES
 private const val MAX_AUX_SIZE_BYTES = 32L * 1024L * 1024L
 private const val MAX_SAMPLE_COUNT = 500_000L
