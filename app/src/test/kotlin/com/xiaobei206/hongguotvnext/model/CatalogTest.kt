@@ -392,6 +392,78 @@ class CatalogTest {
         assertFalse("预热取消不得释放刚被前台播放接管的 URI", released.contains(targetUri))
     }
 
+    private data class QueueFixture(
+        val catalog: FakeCatalog,
+        val video: FakeVideo,
+        val model: AppModel,
+        val released: CopyOnWriteArrayList<String>,
+    )
+
+    private suspend fun kotlinx.coroutines.test.TestScope.preparedQueueFixture(): QueueFixture {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        catalog.playable("1", 3)
+        video.duration = 100.0
+        val preparedNext = CountDownLatch(1)
+        val released = CopyOnWriteArrayList<String>()
+        val streams = object : Streams {
+            override fun register(sources: List<String>, key: ByteArray?): String = "kaixinguo-stream://episode/legacy"
+            override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
+                val episode = cacheId.split("|").getOrNull(1).orEmpty()
+                return "kaixinguo-stream://episode/$episode"
+            }
+            override fun prepare(uri: String) { if (uri.endsWith("/1e2")) preparedNext.countDown() }
+            override fun releaseMemory(uri: String) { released += uri }
+        }
+        val model = testModel(backgroundScope, catalog, video, streams = streams)
+        model.updatePlaybackLabConfig(PlaybackLabConfig.forPreset(PlaybackLabPreset.BALANCED))
+        model.player.play("1", 1)
+        runCurrent()
+        video.position = 85.0
+        video.reports(TimeControl.PLAYING)
+        runCurrent()
+        assertTrue("下一集播放资源应该预热成功", preparedNext.await(3, TimeUnit.SECONDS))
+        runCurrent()
+        return QueueFixture(catalog, video, model, released)
+    }
+
+    @Test
+    fun queueModeEnqueuesNextEpisodeNearEndAndTransitionsSeamlessly() = runTest {
+        val fixture = preparedQueueFixture()
+        val (catalog, video, model, released) = fixture
+        assertEquals(1, model.player.number)
+        assertEquals("1e2", video.queued.single().episodeId)
+        video.advanceToQueued()
+        runCurrent()
+        assertEquals(2, model.player.number)
+        assertEquals("1e2", video.loaded?.episodeId)
+        assertEquals(2, model.history.get("1")?.episode)
+        assertTrue("切入下一集后应释放上一集 RAM URI", released.contains("kaixinguo-stream://episode/1e1"))
+        assertTrue("切入下一集后应继续预热第 3 集", catalog.calls.contains("resolve:1e3"))
+    }
+
+    @Test
+    fun endOfEpisodeSleepClearsAnAlreadyQueuedSuccessor() = runTest {
+        val fixture = preparedQueueFixture()
+        val (_, video, model, _) = fixture
+        assertEquals("1e2", video.queued.single().episodeId)
+        model.player.chooseSleep(Sleep.EndOfEpisode)
+        assertTrue("播完本集停止时必须移除已排队下一集", video.queued.isEmpty())
+        assertTrue(model.player.queueStatus.contains("定时播完本集停止"))
+    }
+
+    @Test
+    fun switchingBackToClassicClearsAnAlreadyQueuedSuccessor() = runTest {
+        val fixture = preparedQueueFixture()
+        val (_, video, model, _) = fixture
+        assertEquals("1e2", video.queued.single().episodeId)
+        model.updatePlaybackLabConfig(model.playbackLab.config.copy(
+            transitionModeId = EpisodeTransitionMode.CLASSIC.id,
+        ))
+        assertTrue("切回默认方案后必须清理队尾", video.queued.isEmpty())
+        assertTrue(model.player.queueStatus.contains("默认方案"))
+    }
+
     @Test
     fun manualDeviceResetResolvesPlaybackAgainInsteadOfUsingOldFuture() = runTest {
         val catalog = FakeCatalog()

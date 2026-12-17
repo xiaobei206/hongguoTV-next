@@ -87,6 +87,12 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 playbackDebugLog { "媒体项目切换：id=${mediaItem?.mediaId.orEmpty()} reason=$reason" }
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && mediaItem != null) {
+                    val currentIndex = exo.currentMediaItemIndex
+                    if (currentIndex > 0) exo.removeMediaItems(0, currentIndex)
+                    PlaybackDiagnostics.onSeamlessItemTransition()
+                    listener?.transitionedTo(mediaItem.mediaId)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -131,8 +137,7 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
         get() = exo.playbackParameters.speed
         set(value) = exo.setPlaybackSpeed(value)
 
-    override fun load(item: VideoItem, start: Double) {
-        PlaybackDiagnostics.resetMedia()
+    private fun buildMediaItem(item: VideoItem): MediaItem {
         val meta = MediaMetadata.Builder()
             .setTitle(item.title)
             .setArtist(item.subtitle)
@@ -146,13 +151,47 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
                 }
             }
             .build()
-        val media = MediaItem.Builder()
+        return MediaItem.Builder()
             .setUri(item.uri)
             .setMediaId(item.episodeId)
             .setMimeType(MimeTypes.VIDEO_MP4)
             .setMediaMetadata(meta)
             .build()
-        exo.setMediaItem(media, (start * 1000).toLong().coerceAtLeast(0))
+    }
+
+    override fun enqueueNext(item: VideoItem) {
+        if (exo.currentMediaItem == null) return
+        var currentIndex = exo.currentMediaItemIndex
+        if (currentIndex < 0) return
+        if (currentIndex > 0) {
+            exo.removeMediaItems(0, currentIndex)
+            currentIndex = exo.currentMediaItemIndex
+        }
+        val nextIndex = currentIndex + 1
+        if (exo.mediaItemCount > nextIndex) {
+            val existing = exo.getMediaItemAt(nextIndex)
+            val existingUri = existing.localConfiguration?.uri?.toString()
+            if (existing.mediaId == item.episodeId && existingUri == item.uri) {
+                if (exo.mediaItemCount > nextIndex + 1) exo.removeMediaItems(nextIndex + 1, exo.mediaItemCount)
+                return
+            }
+            exo.removeMediaItems(nextIndex, exo.mediaItemCount)
+        }
+        exo.addMediaItem(buildMediaItem(item))
+        playbackDebugLog { "方案 A 已将下集排入队列：episode=${item.episodeId}" }
+    }
+
+    override fun clearQueuedNext() {
+        val currentIndex = exo.currentMediaItemIndex
+        if (currentIndex < 0) return
+        val nextIndex = currentIndex + 1
+        if (exo.mediaItemCount > nextIndex) exo.removeMediaItems(nextIndex, exo.mediaItemCount)
+    }
+
+    override fun load(item: VideoItem, start: Double) {
+        clearQueuedNext()
+        PlaybackDiagnostics.resetMedia()
+        exo.setMediaItem(buildMediaItem(item), (start * 1000).toLong().coerceAtLeast(0))
         exo.prepare()
     }
 

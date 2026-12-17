@@ -30,6 +30,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.material3.Surface
@@ -37,9 +38,12 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
+import androidx.compose.ui.text.style.TextOverflow
 import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.model.PlaybackLabConfig
 import com.xiaobei206.hongguotvnext.model.PlaybackLabPreset
+import com.xiaobei206.hongguotvnext.model.EpisodeTransitionMode
 import com.xiaobei206.hongguotvnext.model.RamCacheMode
 import kotlinx.coroutines.delay
 
@@ -53,6 +57,7 @@ private val LabMuted = Color(0xFFA7B0BA)
 /** TV-first playback lab with a stable D-pad layout and real cache counters. */
 @Composable
 internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
+    val context = LocalContext.current
     var draft by remember(model.playbackLab.config) { mutableStateOf(model.playbackLab.config) }
     var stats by remember { mutableStateOf(model.playbackLabStats()) }
     val firstPresetFocus = remember { FocusRequester() }
@@ -82,6 +87,39 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
                 LabChoiceCard(preset.title, preset.summary, draft.profileId == preset.id,
                     Modifier.weight(1f).then(if (index == 0) Modifier.focusRequester(firstPresetFocus) else Modifier)) {
                     draft = PlaybackLabConfig.forPreset(preset)
+                }
+            }
+        }
+        LabSectionTitle("切集模式", "方案 A 使用单 ExoPlayer 原生队列；方案 B 在电视端保留入口但强制禁用")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            EpisodeTransitionMode.displayOrder.forEach { mode ->
+                val lockedOnTv = !mode.availableOnTv
+                LabChoiceCard(
+                    title = mode.title,
+                    description = mode.summary,
+                    selected = !lockedOnTv && draft.transitionMode == mode,
+                    locked = lockedOnTv,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (lockedOnTv) {
+                        Toast.makeText(context, "电视芯片大多只有单路硬解，方案 B 容易抢解码器黑屏；TV 端暂未开放 😏", Toast.LENGTH_SHORT).show()
+                    } else {
+                        draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, transitionModeId = mode.id)
+                    }
+                }
+            }
+        }
+        if (draft.transitionMode == EpisodeTransitionMode.QUEUE) {
+            LabSectionTitle("方案 A 提前量", "距片尾剩余的实际播放时间；倍速播放时自动换算")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(5, 10, 15, 20, 30).forEach { seconds ->
+                    LabChoiceCard(
+                        "$seconds 秒",
+                        if (draft.queueLeadSeconds == seconds) "当前提前量" else "片尾前 $seconds 秒入队",
+                        draft.queueLeadSeconds == seconds,
+                        Modifier.weight(1f),
+                        compact = true,
+                    ) { draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, queueLeadSeconds = seconds) }
                 }
             }
         }
@@ -158,6 +196,7 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
             border = BorderStroke(1.dp, LabRaised)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(model.player.prewarmStatus, color = LabAccent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("切集队列：${model.player.queueStatus}", color = LabText, fontSize = 16.sp)
                 Text(if (model.player.prewarmEpisodes.isEmpty()) "已准备集数：暂无"
                     else "已准备集数：" + model.player.prewarmEpisodes.joinToString("、") { "第 $it 集" },
                     color = LabText, fontSize = 17.sp)
@@ -207,28 +246,55 @@ private fun LabChoiceCard(
     selected: Boolean,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    locked: Boolean = false,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val highlighted = focused || selected
-    Box(modifier = modifier.height(if (compact) 64.dp else 94.dp)
-        .onFocusChanged { focused = it.isFocused }
-        .clickable(onClick = onClick).focusable(), contentAlignment = Alignment.Center) {
-        Surface(Modifier.fillMaxSize().graphicsLayer {
-            scaleX = if (highlighted) 1.025f else 1f
-            scaleY = if (highlighted) 1.025f else 1f
-        }.shadow(if (highlighted) 5.dp else 0.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)),
-            color = if (highlighted) LabAccent else LabPanel, shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(if (focused) 3.dp else 1.dp, if (highlighted) Color(0xFFFFF3DD) else LabRaised)) {}
-        Row(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = if (compact) 7.dp else 11.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val highlighted = !locked && (focused || selected)
+    val cardColor = when {
+        locked && focused -> Color(0xFF303039)
+        locked -> Color(0xFF131A22)
+        highlighted -> LabAccent
+        else -> LabPanel
+    }
+    val titleColor = if (locked) LabMuted else if (highlighted) Color(0xFF18212B) else LabText
+    val descriptionColor = if (locked) Color(0xFF7D8792) else if (highlighted) Color(0xFF26313B) else LabMuted
+    Box(
+        modifier = modifier.height(if (compact) 64.dp else 94.dp)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(onClick = onClick)
+            .focusable(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            Modifier.fillMaxSize().graphicsLayer {
+                scaleX = if (focused && !locked || highlighted) 1.025f else 1f
+                scaleY = if (focused && !locked || highlighted) 1.025f else 1f
+            }.shadow(if (focused || highlighted) 5.dp else 0.dp, RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(12.dp)),
+            color = cardColor,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(if (focused) 3.dp else 1.dp,
+                when {
+                    locked && focused -> Color(0xFF8B8A86)
+                    focused || highlighted -> Color(0xFFFFF3DD)
+                    else -> LabRaised
+                }),
+        ) {}
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = if (compact) 7.dp else 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, color = if (highlighted) Color(0xFF18212B) else LabText,
-                    fontSize = if (focused) 19.sp else if (compact) 16.sp else 18.sp, fontWeight = FontWeight.ExtraBold)
-                if (!compact) Text(description, color = if (highlighted) Color(0xFF26313B) else LabMuted,
-                    fontSize = if (focused) 14.sp else 13.sp, lineHeight = 16.sp)
+                Text(title, color = titleColor, fontSize = if (focused) 19.sp else if (compact) 16.sp else 18.sp, fontWeight = FontWeight.ExtraBold)
+                if (!compact) Text(description, color = descriptionColor, fontSize = if (focused) 14.sp else 13.sp,
+                    lineHeight = 16.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
-            if (selected) Text("✓", color = Color(0xFF18212B), fontSize = 23.sp, fontWeight = FontWeight.Black)
+            when {
+                locked -> Text("未开放", color = if (focused) LabText else LabMuted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                selected -> Text("✓", color = Color(0xFF18212B), fontSize = 23.sp, fontWeight = FontWeight.Black)
+            }
         }
     }
 }

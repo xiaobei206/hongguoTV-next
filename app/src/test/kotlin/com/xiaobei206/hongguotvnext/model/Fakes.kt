@@ -100,6 +100,21 @@ class FakeVideo : Video {
     override var speed = 1f
     override var listener: VideoListener? = null
     var loaded: VideoItem? = null
+    val queued = ArrayList<VideoItem>()
+
+    override fun enqueueNext(item: VideoItem) { queued.clear(); queued += item }
+    override fun clearQueuedNext() { queued.clear() }
+
+    fun advanceToQueued() {
+        val next = queued.firstOrNull() ?: return
+        queued.clear()
+        loaded = next
+        hasItem = true
+        position = 0.0
+        wantsToPlay = true
+        status = TimeControl.PLAYING
+        listener?.transitionedTo(next.episodeId)
+    }
 
     override fun load(item: VideoItem, start: Double) {
         loaded = item
@@ -108,6 +123,7 @@ class FakeVideo : Video {
     }
 
     override fun clear() {
+        queued.clear()
         loaded = null
         hasItem = false
         position = Double.NaN

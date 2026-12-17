@@ -30,6 +30,7 @@ enum class TimeControl { PAUSED, WAITING, PLAYING }
 /** VideoListener hears what the video does. */
 interface VideoListener {
     fun statusChanged()
+    fun transitionedTo(episodeId: String) {}
 
     /** The episode played to its end. */
     fun ended()
@@ -73,6 +74,8 @@ interface Video {
     var listener: VideoListener?
 
     fun load(item: VideoItem, start: Double)
+    fun enqueueNext(item: VideoItem) {}
+    fun clearQueuedNext() {}
     fun clear()
     fun play()
     fun pause()
@@ -236,7 +239,26 @@ class Player internal constructor(
         val cacheId: String,
         val uri: String,
     )
+    private data class QueuedEpisode(
+        val seriesId: String,
+        val number: Int,
+        val episodeId: String,
+        val uri: String,
+        val playback: Playback,
+        val availableStreams: List<Stream>,
+        val qualities: List<Int>,
+        val quality: Int,
+        val codec: String,
+        val width: Int,
+        val height: Int,
+        val bitrate: Long,
+        val item: VideoItem,
+    )
     private val prefetchedStreams = LinkedHashMap<String, PrefetchedStream>()
+    private var queuedNext: QueuedEpisode? = null
+    private var queueJob: Job? = null
+    var queueStatus by mutableStateOf("默认方案")
+        private set
     private var sleepJob: Job? = null
     private var ticker: Job? = null
     private var danmakuFor = "" // the episode whose comments are here, or on their way
@@ -257,6 +279,7 @@ class Player internal constructor(
             override fun aspectChanged(aspect: Float) {
                 if (episodeID.isNotEmpty()) wide = aspect > 1f
             }
+            override fun transitionedTo(episodeId: String) = onQueuedTransition(episodeId)
         }
     }
 
@@ -270,6 +293,7 @@ class Player internal constructor(
      * `paused`, it shows the episode there without playing it.
      */
     fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false) {
+        clearQueuedNext()
         foregroundTargetEpisodeId = runCatching { app.seriesEntry(seriesID).episode(n)?.id }.getOrNull()
         prefetchJob?.cancel()
         prefetchJob = null
@@ -507,26 +531,34 @@ class Player internal constructor(
     fun setQualityPreference(q: Int?) {
         if (preferredQuality == q) return
         preferredQuality = q
-        // The current item keeps playing unchanged. A retry/new episode uses the new preference.
+        clearQueuedNext("清晰度偏好变更，等待重新预排")
+        clearPrefetchedStreams(exceptUri = activeStreamUri)
         decoderFallbackQuality = null
         decoderFallbackTried = false
         sameQualityCodecFallbackTried = false
         preferAvcForCurrentEpisode = false
+        val sp = page
+        if (sp != null && state == PlayerState.Playing && !paused && isPresented) prefetch(sp)
     }
 
     fun chooseSleep(s: Sleep) {
+        val wasEndOfEpisode = sleep == Sleep.EndOfEpisode
         sleep = s
+        if (s == Sleep.EndOfEpisode) clearQueuedNext("定时播完本集停止，已取消队尾预排")
         sleepJob?.cancel()
         sleepJob = null
         sleepAt = null
-        val m = (s as? Sleep.Minutes)?.minutes ?: return
-        sleepAt = Instant.now().plusSeconds(m * 60L)
-        sleepJob = app.scope.launch {
-            delay(m * 60_000L)
-            video.pause()
-            sleep = Sleep.Off
-            sleepAt = null
+        val m = (s as? Sleep.Minutes)?.minutes
+        if (m != null) {
+            sleepAt = Instant.now().plusSeconds(m * 60L)
+            sleepJob = app.scope.launch {
+                delay(m * 60_000L)
+                video.pause()
+                sleep = Sleep.Off
+                sleepAt = null
+            }
         }
+        if (wasEndOfEpisode && s != Sleep.EndOfEpisode && state == PlayerState.Playing && !paused && isPresented) page?.let(::prefetch)
     }
 
     /** Tries the episode again, afresh, from where the viewer got to. */
@@ -575,6 +607,7 @@ class Player internal constructor(
     fun leave() {
         isPresented = false
         if (inPictureInPicture) return
+        clearQueuedNext("离开播放器，已清除队尾预排")
         foregroundTargetEpisodeId = null
         prefetchJob?.cancel()
         prefetchJob = null
@@ -759,6 +792,14 @@ class Player internal constructor(
         ticker = app.scope.launch {
             while (isActive) {
                 delay(3000)
+                val queued = queuedNext
+                if (queued != null && expired(queued.playback)) {
+                    clearQueuedNext("预排链接临近过期，已清除队尾")
+                    val sp = page
+                    if (sp != null && state == PlayerState.Playing && !paused && isPresented &&
+                        app.playbackLab.config.transitionMode == EpisodeTransitionMode.QUEUE
+                    ) prefetch(sp)
+                }
                 progress()
             }
         }
@@ -808,6 +849,7 @@ class Player internal constructor(
                 return
             }
         }
+        clearQueuedNext("播放失败，已清除队尾预排")
         state = PlayerState.Failed(message)
         futures.remove(episodeID)
     }
@@ -815,12 +857,14 @@ class Player internal constructor(
     private fun clearPrefetchedStreams(exceptUri: String? = activeStreamUri) {
         val stale = prefetchedStreams.values.toList()
         prefetchedStreams.clear()
-        stale.map { it.uri }.distinct().filter { it != exceptUri }.forEach(streams::releaseMemory)
+        val protectedUri = queuedNext?.uri
+        stale.map { it.uri }.distinct().filter { it != exceptUri && it != protectedUri }.forEach(streams::releaseMemory)
         prewarmEpisodes = emptyList()
     }
 
     /** Invalidate anything resolved with the previous anonymous-device identity. */
     fun invalidateAfterDeviceReset() {
+        clearQueuedNext("匿名设备已更换，已清理预排队列")
         prefetchJob?.cancel()
         prefetchJob = null
         futures.values.forEach { future ->
@@ -839,6 +883,7 @@ class Player internal constructor(
     }
 
     fun refreshPrewarmSettings() {
+        clearQueuedNext()
         prefetchJob?.cancel()
         prefetchJob = null
         prewarmEpisodes = emptyList()
@@ -864,9 +909,11 @@ class Player internal constructor(
         val config = app.playbackLab.config.normalized()
         streams.configure(config)
         if (!config.prewarmEnabled) {
+            clearQueuedNext("方案 A 未启用（自动预热已关闭）")
             prewarmStatus = "自动预热已关闭"
             return
         }
+        if (config.transitionMode != EpisodeTransitionMode.QUEUE) clearQueuedNext("默认方案（单集播完切换）")
         val currentNumber = number
         val currentGen = gen
         prewarmStatus = "正在准备后续集播放资源"
@@ -925,6 +972,7 @@ class Player internal constructor(
                     }
                     prefetchedStreams[next.id] = warm
                     prepared += nextNumber to warm
+                    if (offset == 1 && config.transitionMode == EpisodeTransitionMode.QUEUE) armQueueForNextEpisode(sp, currentNumber, currentGen, next, warm)
                     prewarmEpisodes = prepared.map { it.first }
                     prewarmStatus = "已准备第 " + nextNumber + " 集的链接、文件信息和 CENC 布局"
                     val protectedUris = prepared.mapTo(HashSet()) { it.second.uri }
@@ -992,6 +1040,135 @@ class Player internal constructor(
         gen == currentGen && seriesID == sp.id && number == currentNumber &&
             state == PlayerState.Playing && !paused && isPresented &&
             app.playbackLab.config.prewarmEnabled
+
+    private fun defaultQueueStatus(): String = when {
+        app.playbackLab.config.transitionMode != EpisodeTransitionMode.QUEUE -> "默认方案（单集播完切换）"
+        !app.playbackLab.config.prewarmEnabled -> "方案 A 未启用（自动预热已关闭）"
+        else -> "方案 A 待命（等待下一集就绪）"
+    }
+
+    private fun clearQueuedNext(reason: String? = null) {
+        queueJob?.cancel()
+        queueJob = null
+        val old = queuedNext
+        queuedNext = null
+        video.clearQueuedNext()
+        if (old != null) playbackDebugLog { "queue: cleared (${reason ?: "reset"})" }
+        queueStatus = reason ?: defaultQueueStatus()
+    }
+
+    private fun buildQueuedEpisode(sp: SeriesPage, ep: Episode, warm: PrefetchedStream): QueuedEpisode? {
+        val playback = warm.result.playback
+        if (expired(playback) || warm.quality != preferredQuality) return null
+        val candidates = playable(playback.streams)
+        val stream = pickStream(candidates, preferredQuality) ?: return null
+        if (stream.hls || stream.dash || playback.audioUrl.isNotEmpty()) return null
+        val cacheId = "${sp.id}|${ep.id}|${lines(stream)}|${stream.codec}|${stream.width}x${stream.height}|${stream.bitrate}"
+        if (cacheId != warm.cacheId) return null
+        val cover = sp.series?.coverUrl.orEmpty()
+        val item = VideoItem(uri = warm.uri, episodeId = ep.id, title = sp.series?.title.orEmpty(),
+            subtitle = "第 ${ep.number} 集", artwork = app.artwork(cover), artworkUri = cover)
+        return QueuedEpisode(
+            seriesId = sp.id, number = ep.number, episodeId = ep.id, uri = warm.uri,
+            playback = playback, availableStreams = candidates,
+            qualities = candidates.map(::lines).toSortedSet().sortedDescending(),
+            quality = lines(stream), codec = stream.codec, width = stream.width,
+            height = stream.height, bitrate = stream.bitrate.toLong(), item = item,
+        )
+    }
+
+    private fun armQueueForNextEpisode(sp: SeriesPage, currentNumber: Int, currentGen: Int, next: Episode, warm: PrefetchedStream) {
+        val config = app.playbackLab.config.normalized()
+        if (config.transitionMode != EpisodeTransitionMode.QUEUE) {
+            clearQueuedNext("默认方案（单集播完切换）")
+            return
+        }
+        if (sleep == Sleep.EndOfEpisode) {
+            clearQueuedNext("定时播完本集停止，已暂缓队尾预排")
+            return
+        }
+        queueJob?.cancel()
+        queueStatus = "方案 A 待命（距片尾 ${config.queueLeadSeconds} 秒预排第 ${next.number} 集）"
+        queueJob = app.scope.launch {
+            while (prewarmStillValid(sp, currentNumber, currentGen) &&
+                app.playbackLab.config.transitionMode == EpisodeTransitionMode.QUEUE &&
+                sleep != Sleep.EndOfEpisode &&
+                !app.playbackLab.config.normalized().shouldEnqueueNext(video.position, video.duration, video.speed)
+            ) delay(250L)
+            if (!prewarmStillValid(sp, currentNumber, currentGen)) return@launch
+            if (app.playbackLab.config.transitionMode != EpisodeTransitionMode.QUEUE) return@launch
+            if (sleep == Sleep.EndOfEpisode) {
+                clearQueuedNext("定时播完本集停止，已暂缓队尾预排")
+                return@launch
+            }
+            val built = buildQueuedEpisode(sp, next, warm)
+            if (built == null) {
+                clearQueuedNext("下一集链接或清晰度不再适用，播完后重新解析")
+                return@launch
+            }
+            queuedNext = built
+            video.enqueueNext(built.item)
+            queueStatus = "方案 A 已预排第 ${next.number} 集到队尾"
+            playbackDebugLog { "queue: enqueued ${sp.id}#${next.number} (${next.id})" }
+        }
+    }
+
+    private fun onQueuedTransition(episodeId: String) {
+        val queued = queuedNext
+        if (queued == null || queued.episodeId != episodeId) {
+            playbackDebugLog { "queue: ignored unexpected transition to $episodeId" }
+            return
+        }
+        queuedNext = null
+        queueJob?.cancel()
+        queueJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        val previousPage = page
+        if (previousPage != null && this.episodeID.isNotEmpty()) record(previousPage, number, 0.0, 0.0, finished = true)
+        val previousUri = activeStreamUri
+        if (previousUri != null && previousUri != queued.uri) streams.releaseMemory(previousUri)
+        prefetchedStreams.remove(queued.episodeId)
+
+        val previousSeriesId = seriesID
+        gen++
+        seriesID = queued.seriesId
+        number = queued.number
+        episodeID = queued.episodeId
+        foregroundTargetEpisodeId = queued.episodeId
+        activeStreamUri = queued.uri
+        start = 0.0
+        startPaused = false
+        pending = false
+        away = false
+        playOnReturn = false
+        decoderFallbackTried = false
+        sameQualityCodecFallbackTried = false
+        preferAvcForCurrentEpisode = false
+        decoderFallbackQuality = null
+        availableStreams = queued.availableStreams
+        qualities = queued.qualities
+        quality = queued.quality
+        selectedCodec = queued.codec
+        sourceWidth = queued.width
+        sourceHeight = queued.height
+        sourceBitrate = queued.bitrate
+        if (queued.width > 0 && queued.height > 0) wide = queued.width > queued.height
+        else if (previousSeriesId != queued.seriesId) wide = false
+        paused = !video.wantsToPlay || video.status == TimeControl.PAUSED
+        state = if (video.status == TimeControl.WAITING || video.status == TimeControl.PAUSED) PlayerState.Buffering else PlayerState.Playing
+        video.speed = if (doubleSpeed == DoubleSpeed.HELD) DOUBLE_RATE else speed
+
+        val nextPage = app.seriesEntry(queued.seriesId)
+        nextPage.reveal(queued.number)
+        record(nextPage, queued.number, 0.0, 0.0, finished = false)
+        loadDanmaku(nextPage.id, queued.episodeId)
+        queueStatus = "方案 A 已无缝切入第 ${queued.number} 集"
+        playbackDebugLog { "queue: promoted ${queued.seriesId}#${queued.number} (${queued.episodeId})" }
+        if (app.playbackLab.config.transitionMode == EpisodeTransitionMode.QUEUE &&
+            state == PlayerState.Playing && !paused && isPresented
+        ) prefetch(nextPage)
+    }
 
     private fun progress() {
         if (episodeID.isEmpty() || !video.hasItem) return

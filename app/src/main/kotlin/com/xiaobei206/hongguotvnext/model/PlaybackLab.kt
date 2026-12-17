@@ -13,11 +13,12 @@ enum class PlaybackLabPreset(
     val summary: String,
     val defaultAutoRamLimitMiB: Int,
     val defaultTimingId: String,
+    val defaultTransitionModeId: String,
 ) {
-    COMPATIBILITY("compatibility", "兼容省心", "适合老电视：立即准备两集资源，正文在预计结束前 10 秒才预取。", 128, "near_end"),
-    BALANCED("balanced", "均衡流畅", "推荐日常使用：立即准备两集资源，RAM 允许时开始预取正文。", 256, "immediate"),
-    FLAGSHIP("flagship", "旗舰内存加速", "更积极利用安全的 RAM 余量，优先缓存下一集，不写视频闪存。", 512, "immediate"),
-    CUSTOM("custom", "自定义", "手动调整播放实验室参数。", 256, "immediate");
+    COMPATIBILITY("compatibility", "兼容省心", "适合老电视：立即准备两集资源，正文在预计结束前 10 秒才预取。", 128, "near_end", "classic"),
+    BALANCED("balanced", "均衡流畅", "推荐日常使用：立即准备两集资源，RAM 允许时开始预取正文。", 256, "immediate", "queue"),
+    FLAGSHIP("flagship", "旗舰内存加速", "更积极利用安全的 RAM 余量，优先缓存下一集，不写视频闪存。", 512, "immediate", "queue"),
+    CUSTOM("custom", "自定义", "手动调整播放实验室参数。", 256, "immediate", "queue");
 
     companion object {
         val oneTap: List<PlaybackLabPreset> = listOf(COMPATIBILITY, BALANCED, FLAGSHIP)
@@ -35,6 +36,23 @@ enum class RamCacheMode(val id: String, val title: String, val summary: String) 
     }
 }
 
+enum class EpisodeTransitionMode(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val availableOnTv: Boolean = true,
+) {
+    CLASSIC("classic", "默认方案", "当前集播完后再加载下一集，兼容性最好。"),
+    QUEUE("queue", "方案 A（队列连播）", "单 ExoPlayer 原生队列：片尾前将下一集挂到队尾，尽可能复用解码管线。"),
+    DUAL_RELAY("dual_relay", "方案 B（TV 未开放）", "双播放器预渲染首帧；电视端不启用，以免争抢单路硬解。", availableOnTv = false);
+
+    companion object {
+        val displayOrder: List<EpisodeTransitionMode> = listOf(CLASSIC, QUEUE, DUAL_RELAY)
+        fun fromId(id: String): EpisodeTransitionMode =
+            values().firstOrNull { it.id == id && it.availableOnTv } ?: CLASSIC
+    }
+}
+
 data class PlaybackLabConfig(
     val profileId: String = PlaybackLabPreset.BALANCED.id,
     val prewarmEnabled: Boolean = true,
@@ -45,8 +63,11 @@ data class PlaybackLabConfig(
     val mediaPrefetchEnabled: Boolean = true,
     val prefetchTimingId: String = PlaybackLabPreset.BALANCED.defaultTimingId,
     val leadSeconds: Int = 10,
+    val transitionModeId: String = PlaybackLabPreset.BALANCED.defaultTransitionModeId,
+    val queueLeadSeconds: Int = 15,
 ) {
     val profile: PlaybackLabPreset get() = PlaybackLabPreset.fromId(profileId)
+    val transitionMode: EpisodeTransitionMode get() = EpisodeTransitionMode.fromId(transitionModeId)
     val ramMode: RamCacheMode get() = RamCacheMode.fromId(ramModeId)
     val ramTargetLimitMiB: Int get() = when (ramMode) {
         RamCacheMode.AUTO -> autoRamLimitMiB
@@ -62,6 +83,8 @@ data class PlaybackLabConfig(
         autoRamLimitMiB = autoRamLimitMiB.coerceIn(16, 512),
         prefetchTimingId = if (prefetchTimingId == "near_end") "near_end" else "immediate",
         leadSeconds = leadSeconds.coerceIn(3, 30),
+        transitionModeId = EpisodeTransitionMode.fromId(transitionModeId).id,
+        queueLeadSeconds = queueLeadSeconds.coerceIn(5, 30),
     )
 
     /** Lead time uses wall-clock seconds: at 3x, 10 seconds real time is 30 media seconds. */
@@ -72,8 +95,17 @@ data class PlaybackLabConfig(
         return remainingMediaSeconds <= leadSeconds * speed.coerceIn(0.25f, 4f)
     }
 
+    fun shouldEnqueueNext(positionSeconds: Double, durationSeconds: Double, speed: Float): Boolean {
+        if (transitionMode != EpisodeTransitionMode.QUEUE) return false
+        if (!positionSeconds.isFinite() || !durationSeconds.isFinite() || durationSeconds <= 0.0) return false
+        val remainingMediaSeconds = (durationSeconds - positionSeconds).coerceAtLeast(0.0)
+        val effectiveLead = if (prefetchTimingId == "near_end") minOf(queueLeadSeconds, leadSeconds) else queueLeadSeconds
+        val safeSpeed = if (speed.isFinite()) speed.coerceIn(0.25f, 4f) else 1f
+        return remainingMediaSeconds <= effectiveLead * safeSpeed
+    }
+
     fun toJson(): JSONObject = JSONObject()
-        .put("schemaVersion", 1)
+        .put("schemaVersion", 2)
         .put("profileId", profileId)
         .put("prewarmEnabled", prewarmEnabled)
         .put("resourceDepth", resourceDepth)
@@ -83,6 +115,8 @@ data class PlaybackLabConfig(
         .put("mediaPrefetchEnabled", mediaPrefetchEnabled)
         .put("prefetchTimingId", prefetchTimingId)
         .put("leadSeconds", leadSeconds)
+        .put("transitionModeId", transitionModeId)
+        .put("queueLeadSeconds", queueLeadSeconds)
 
     companion object {
         fun forPreset(preset: PlaybackLabPreset): PlaybackLabConfig = PlaybackLabConfig(
@@ -95,6 +129,8 @@ data class PlaybackLabConfig(
             mediaPrefetchEnabled = true,
             prefetchTimingId = preset.defaultTimingId,
             leadSeconds = 10,
+            transitionModeId = preset.defaultTransitionModeId,
+            queueLeadSeconds = 15,
         ).normalized()
 
         fun fromJson(json: JSONObject): PlaybackLabConfig {
@@ -110,6 +146,8 @@ data class PlaybackLabConfig(
                 mediaPrefetchEnabled = json.optBoolean("mediaPrefetchEnabled", base.mediaPrefetchEnabled),
                 prefetchTimingId = json.optString("prefetchTimingId", base.prefetchTimingId),
                 leadSeconds = json.optInt("leadSeconds", base.leadSeconds),
+                transitionModeId = json.optString("transitionModeId", base.transitionModeId),
+                queueLeadSeconds = json.optInt("queueLeadSeconds", base.queueLeadSeconds),
             ).normalized()
         }
     }

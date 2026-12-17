@@ -1,5 +1,6 @@
 package com.xiaobei206.hongguotvnext.model
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,6 +16,9 @@ class PlaybackLabConfigTest {
             assertTrue(config.mediaPrefetchEnabled)
             assertTrue(config.ramTargetLimitMiB > 0)
         }
+        assertEquals(EpisodeTransitionMode.CLASSIC, PlaybackLabConfig.forPreset(PlaybackLabPreset.COMPATIBILITY).transitionMode)
+        assertEquals(EpisodeTransitionMode.QUEUE, PlaybackLabConfig.forPreset(PlaybackLabPreset.BALANCED).transitionMode)
+        assertEquals(EpisodeTransitionMode.QUEUE, PlaybackLabConfig.forPreset(PlaybackLabPreset.FLAGSHIP).transitionMode)
     }
 
     @Test
@@ -33,5 +37,36 @@ class PlaybackLabConfigTest {
         assertEquals(512, manual.ramTargetLimitMiB)
         val off = manual.copy(ramModeId = RamCacheMode.OFF.id)
         assertEquals(0, off.ramTargetLimitMiB)
+    }
+
+    @Test
+    fun dualRelayIsAlwaysCoercedOffOnTvIncludingJson() {
+        assertFalse(EpisodeTransitionMode.DUAL_RELAY.availableOnTv)
+        assertEquals(EpisodeTransitionMode.CLASSIC, EpisodeTransitionMode.fromId("dual_relay"))
+        val config = PlaybackLabConfig.fromJson(JSONObject().put("schemaVersion", 2)
+            .put("profileId", PlaybackLabPreset.BALANCED.id).put("transitionModeId", "dual_relay"))
+        assertEquals(EpisodeTransitionMode.CLASSIC, config.transitionMode)
+    }
+
+    @Test
+    fun queueLeadUsesRealTimeAndPlaybackSpeedAndHonorsNearEndLimit() {
+        val config = PlaybackLabConfig.forPreset(PlaybackLabPreset.BALANCED)
+        assertTrue(config.shouldEnqueueNext(85.0, 100.0, 1f))
+        assertFalse(config.shouldEnqueueNext(84.0, 100.0, 1f))
+        assertTrue(config.shouldEnqueueNext(55.0, 100.0, 3f))
+        assertFalse(config.shouldEnqueueNext(54.0, 100.0, 3f))
+        assertFalse(config.copy(transitionModeId = EpisodeTransitionMode.CLASSIC.id).shouldEnqueueNext(99.0, 100.0, 1f))
+        val nearEnd = config.copy(prefetchTimingId = "near_end", leadSeconds = 10)
+        assertTrue(nearEnd.shouldEnqueueNext(70.0, 100.0, 3f))
+        assertFalse(nearEnd.shouldEnqueueNext(69.0, 100.0, 3f))
+    }
+
+    @Test
+    fun transitionSettingsRoundTripAndClamp() {
+        val config = PlaybackLabConfig(profileId = PlaybackLabPreset.CUSTOM.id,
+            transitionModeId = EpisodeTransitionMode.QUEUE.id, queueLeadSeconds = 999).normalized()
+        assertEquals(30, config.queueLeadSeconds)
+        assertEquals(config, PlaybackLabConfig.fromJson(JSONObject(config.toJson().toString())))
+        assertEquals(5, PlaybackLabConfig(queueLeadSeconds = 0).normalized().queueLeadSeconds)
     }
 }

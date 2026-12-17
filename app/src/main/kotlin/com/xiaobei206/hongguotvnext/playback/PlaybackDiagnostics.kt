@@ -98,6 +98,11 @@ object PlaybackDiagnostics : TransferListener {
         if (shouldCollect() && count > 0) droppedFrames += count.toLong()
     }
 
+    /** Keep codec/track metadata through a reused decoder; reset only this episode's drop count. */
+    fun onSeamlessItemTransition() {
+        droppedFrames = 0L
+    }
+
     fun snapshot(): Snapshot {
         if (!shouldCollect()) {
             return Snapshot(0L, emptySamples, 0L, false, videoCodec, audioCodec, decoderName, decoderHardware, width, height, frameRate, bitrate, 0L)
