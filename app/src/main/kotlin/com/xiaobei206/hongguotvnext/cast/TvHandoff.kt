@@ -3,14 +3,20 @@ package com.xiaobei206.hongguotvnext.cast
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.ArrayDeque
+import java.util.Locale
 import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -136,7 +142,7 @@ class TvHandoffException(
     cause: Throwable? = null,
 ) : Exception(message, cause)
 
-class TvDiscovery(context: Context) {
+class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
     companion object {
         const val SERVICE_TYPE = "_hongguotv._tcp."
         const val PHONE_SERVICE_TYPE = "_kaixinguo-handoff._tcp."
@@ -144,27 +150,58 @@ class TvDiscovery(context: Context) {
         internal const val RESOLVE_TIMEOUT_MS = 4_000L
     }
 
-    private val manager = context.applicationContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private data class PendingResolve(
+        val key: String,
+        val deviceType: String,
+        val serviceInfo: NsdServiceInfo,
+        val generation: Long,
+    )
+
+    private val appContext = context.applicationContext
+    private val manager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val devices = ConcurrentHashMap<String, TvDevice>()
-    // Keep service type in the key because Android phones and TVs can reuse a service instance name.
-    private val resolving = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val resolveLock = Any()
+    // Android 6–11 may permit only one resolveService request at a time.
+    private val queuedOrResolving = HashSet<String>()
+    private val discoveredKeys = HashSet<String>()
+    private val resolveQueue = ArrayDeque<PendingResolve>()
+    private var resolveInFlight = false
+    private var activeCompletion: AtomicBoolean? = null
+    private var activeTimeoutTask: Runnable? = null
     private val discoveryListeners = java.util.concurrent.CopyOnWriteArrayList<NsdManager.DiscoveryListener>()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val resolveTimeoutTasks = ConcurrentHashMap<String, Runnable>()
-    private val resolveCompletions = ConcurrentHashMap<String, AtomicBoolean>()
     @Volatile private var discoveryGeneration = 0L
     @Volatile private var onChanged: ((List<TvDevice>) -> Unit)? = null
     @Volatile private var onError: ((String) -> Unit)? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
 
     fun start(changed: (List<TvDevice>) -> Unit, failed: (String) -> Unit) {
         stop()
         val generation = discoveryGeneration
         devices.clear()
-        resolving.clear()
         onChanged = changed
         onError = failed
+        acquireMulticastLock()
         startType(SERVICE_TYPE, "tv", generation)
         startType(PHONE_SERVICE_TYPE, "phone", generation)
+    }
+
+    private fun acquireMulticastLock() {
+        try {
+            val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val lock = wifi.createMulticastLock(TAG).apply { setReferenceCounted(false) }
+            multicastLock = lock
+            lock.acquire()
+        } catch (error: Exception) {
+            multicastLock = null
+            Log.w(TAG, "Unable to acquire multicast lock", error)
+        }
+    }
+
+    private fun releaseMulticastLock() {
+        val lock = multicastLock ?: return
+        multicastLock = null
+        runCatching { if (lock.isHeld) lock.release() }
     }
 
     private fun startType(expectedServiceType: String, deviceType: String, generation: Long) {
@@ -173,83 +210,40 @@ class TvDiscovery(context: Context) {
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (generation != discoveryGeneration) return
-                if (!serviceInfo.serviceType.trimEnd('.').equals(expectedServiceType.trimEnd('.'), ignoreCase = true)) return
-                val resolveKey = "$deviceType|${serviceInfo.serviceName}"
-                if (!resolving.add(resolveKey)) return
-                val completed = AtomicBoolean(false)
-                resolveCompletions[resolveKey] = completed
-                lateinit var timeoutTask: Runnable
-                timeoutTask = Runnable {
-                    if (completed.compareAndSet(false, true)) {
-                        resolveTimeoutTasks.remove(resolveKey, timeoutTask)
-                        resolveCompletions.remove(resolveKey, completed)
-                        if (generation == discoveryGeneration) {
-                            resolving.remove(resolveKey)
-                            Log.w(TAG, "Resolve timed out: ${serviceInfo.serviceName}")
-                        }
+                if (!serviceInfo.serviceType.trimEnd('.')
+                        .equals(expectedServiceType.trimEnd('.'), ignoreCase = true)
+                ) return
+                val key = "$deviceType|${serviceInfo.serviceName}"
+                synchronized(resolveLock) {
+                    if (generation != discoveryGeneration) return
+                    discoveredKeys.add(key)
+                    if (queuedOrResolving.add(key)) {
+                        resolveQueue.addLast(PendingResolve(key, deviceType, serviceInfo, generation))
                     }
-                }
-                resolveTimeoutTasks[resolveKey] = timeoutTask
-                mainHandler.postDelayed(timeoutTask, RESOLVE_TIMEOUT_MS)
-                try {
-                    manager.resolveService(serviceInfo, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-                            if (!completed.compareAndSet(false, true)) return
-                            mainHandler.removeCallbacks(timeoutTask)
-                            resolveTimeoutTasks.remove(resolveKey, timeoutTask)
-                            resolveCompletions.remove(resolveKey, completed)
-                            if (generation != discoveryGeneration) return
-                            resolving.remove(resolveKey)
-                            Log.d(TAG, "Resolve failed: ${info.serviceName} ($errorCode)")
-                        }
-
-                        override fun onServiceResolved(info: NsdServiceInfo) {
-                            if (!completed.compareAndSet(false, true)) return
-                            mainHandler.removeCallbacks(timeoutTask)
-                            resolveTimeoutTasks.remove(resolveKey, timeoutTask)
-                            resolveCompletions.remove(resolveKey, completed)
-                            if (generation != discoveryGeneration) return
-                            resolving.remove(resolveKey)
-                            val host = info.host?.hostAddress ?: return
-                            val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
-                            val device = TvDevice(
-                                deviceId = deviceId,
-                                displayName = RelayDeviceNames.discoveredDisplayName(
-                                    attribute(info, "label"), attribute(info, "manufacturer"),
-                                    attribute(info, "model"), deviceType == "phone", info.serviceName,
-                                ),
-                                manufacturer = attribute(info, "manufacturer"),
-                                model = attribute(info, "model"),
-                                shortCode = attribute(info, "code"),
-                                serviceName = info.serviceName,
-                                host = host,
-                                port = info.port,
-                                deviceType = deviceType,
-                            )
-                            devices[device.key] = device
-                            publish()
-                        }
-                    })
-                } catch (e: Exception) {
-                    if (completed.compareAndSet(false, true)) {
-                        mainHandler.removeCallbacks(timeoutTask)
-                        resolveTimeoutTasks.remove(resolveKey, timeoutTask)
-                        resolveCompletions.remove(resolveKey, completed)
-                        if (generation == discoveryGeneration) {
-                            resolving.remove(resolveKey)
-                            Log.w(TAG, "Unable to resolve ${serviceInfo.serviceName}", e)
-                        }
-                    }
+                    pumpNextResolveLocked(generation)
                 }
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
                 if (generation != discoveryGeneration) return
-                val resolveKey = "$deviceType|${serviceInfo.serviceName}"
-                resolveCompletions.remove(resolveKey)?.set(true)
-                resolveTimeoutTasks.remove(resolveKey)?.let(mainHandler::removeCallbacks)
-                devices.entries.removeIf { it.value.serviceName == serviceInfo.serviceName && it.value.deviceType == deviceType }
-                resolving.remove(resolveKey)
+                val key = "$deviceType|${serviceInfo.serviceName}"
+                synchronized(resolveLock) {
+                    discoveredKeys.remove(key)
+                    val iterator = resolveQueue.iterator()
+                    while (iterator.hasNext()) {
+                        if (iterator.next().key == key) {
+                            iterator.remove()
+                            queuedOrResolving.remove(key)
+                        }
+                    }
+                    // Keep the in-flight slot until its callback/timeout arrives.
+                }
+                devices.entries.toList().forEach { entry ->
+                    val device = entry.value
+                    if (device.serviceName == serviceInfo.serviceName && device.deviceType == deviceType) {
+                        devices.remove(entry.key, device)
+                    }
+                }
                 if (generation == discoveryGeneration) publish()
             }
 
@@ -273,35 +267,156 @@ class TvDiscovery(context: Context) {
         discoveryListeners += listener
         try {
             manager.discoverServices(expectedServiceType, NsdManager.PROTOCOL_DNS_SD, listener)
-        } catch (e: Exception) {
+        } catch (error: Exception) {
             discoveryListeners.remove(listener)
-            if (generation == discoveryGeneration) onError?.invoke(e.message ?: "无法启动局域网搜索")
+            if (generation == discoveryGeneration) onError?.invoke(error.message ?: "无法启动局域网搜索")
         }
+    }
+
+    /** Called with resolveLock held; only one resolveService request is outstanding. */
+    private fun pumpNextResolveLocked(generation: Long) {
+        if (generation != discoveryGeneration || resolveInFlight) return
+        while (resolveQueue.isNotEmpty()) {
+            val pending = resolveQueue.removeFirst()
+            if (pending.generation != discoveryGeneration || !discoveredKeys.contains(pending.key)) {
+                queuedOrResolving.remove(pending.key)
+                continue
+            }
+            resolveInFlight = true
+            val completed = AtomicBoolean(false)
+            activeCompletion = completed
+            lateinit var timeoutTask: Runnable
+            timeoutTask = Runnable {
+                finishResolve(pending, completed, timeoutTask, info = null, timedOut = true)
+            }
+            activeTimeoutTask = timeoutTask
+            mainHandler.postDelayed(timeoutTask, RESOLVE_TIMEOUT_MS)
+            try {
+                manager.resolveService(pending.serviceInfo, object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                        finishResolve(pending, completed, timeoutTask, info = null, errorCode = errorCode)
+                    }
+
+                    override fun onServiceResolved(info: NsdServiceInfo) {
+                        finishResolve(pending, completed, timeoutTask, info = info)
+                    }
+                })
+            } catch (error: Exception) {
+                finishResolve(pending, completed, timeoutTask, info = null, failure = error)
+            }
+            return
+        }
+    }
+
+    private fun finishResolve(
+        pending: PendingResolve,
+        completed: AtomicBoolean,
+        timeoutTask: Runnable,
+        info: NsdServiceInfo?,
+        errorCode: Int? = null,
+        failure: Throwable? = null,
+        timedOut: Boolean = false,
+    ) {
+        if (!completed.compareAndSet(false, true)) return
+        mainHandler.removeCallbacks(timeoutTask)
+        var device: TvDevice? = null
+        synchronized(resolveLock) {
+            if (activeCompletion === completed) {
+                activeCompletion = null
+                activeTimeoutTask = null
+                resolveInFlight = false
+            }
+            queuedOrResolving.remove(pending.key)
+            if (pending.generation == discoveryGeneration) {
+                if (info != null && discoveredKeys.contains(pending.key)) {
+                    device = toDevice(info, pending.deviceType)
+                } else if (timedOut) {
+                    Log.w(TAG, "Resolve timed out: ${pending.serviceInfo.serviceName}")
+                } else if (failure != null) {
+                    Log.w(TAG, "Unable to resolve ${pending.serviceInfo.serviceName}", failure)
+                } else if (errorCode != null) {
+                    Log.d(TAG, "Resolve failed: ${pending.serviceInfo.serviceName} ($errorCode)")
+                }
+                pumpNextResolveLocked(pending.generation)
+            }
+        }
+        device?.let {
+            if (pending.generation == discoveryGeneration) {
+                devices[it.key] = it
+                publish()
+            }
+        }
+    }
+
+    private fun toDevice(info: NsdServiceInfo, deviceType: String): TvDevice? {
+        val host = info.host?.hostAddress ?: return null
+        if (info.port !in 1..65535) return null
+        val deviceId = attribute(info, "deviceid").ifBlank { info.serviceName }
+        if (!selfDeviceId.isNullOrBlank() && deviceId == selfDeviceId) return null
+        return TvDevice(
+            deviceId = deviceId,
+            displayName = RelayDeviceNames.discoveredDisplayName(
+                attribute(info, "label"), attribute(info, "manufacturer"),
+                attribute(info, "model"), deviceType == "phone", info.serviceName,
+            ),
+            manufacturer = attribute(info, "manufacturer"),
+            model = attribute(info, "model"),
+            shortCode = attribute(info, "code"),
+            serviceName = info.serviceName,
+            host = host,
+            port = info.port,
+            deviceType = deviceType,
+        )
     }
 
     fun stop() {
         discoveryGeneration++
-        resolveCompletions.values.forEach { it.set(true) }
-        resolveCompletions.clear()
-        resolveTimeoutTasks.values.forEach(mainHandler::removeCallbacks)
-        resolveTimeoutTasks.clear()
+        synchronized(resolveLock) {
+            activeTimeoutTask?.let(mainHandler::removeCallbacks)
+            activeTimeoutTask = null
+            activeCompletion?.set(true)
+            activeCompletion = null
+            resolveInFlight = false
+            resolveQueue.clear()
+            queuedOrResolving.clear()
+            discoveredKeys.clear()
+        }
         val listeners = discoveryListeners.toList()
         discoveryListeners.clear()
         listeners.forEach { listener -> runCatching { manager.stopServiceDiscovery(listener) } }
-        resolving.clear()
+        releaseMulticastLock()
         onChanged = null
         onError = null
     }
 
     private fun publish() {
-        onChanged?.invoke(devices.values.sortedBy { (if (it.deviceType == "phone") 0 else 1).toString() + it.displayName.lowercase() })
+        onChanged?.invoke(devices.values.sortedBy {
+            (if (it.deviceType == "phone") "0" else "1") + it.displayName.lowercase(Locale.ROOT)
+        })
     }
 
     private fun attribute(info: NsdServiceInfo, key: String): String =
         runCatching { info.attributes[key]?.toString(Charsets.UTF_8).orEmpty() }.getOrDefault("").trim()
 }
 
+/** Bounded UTF-8 line reader for LAN responses; the limit is measured in bytes. */
+internal class BoundedLineTooLongException(maxBytes: Int) : IOException("响应行超过 $maxBytes 字节")
+
+internal fun readBoundedUtf8Line(input: InputStream, maxBytes: Int): String? {
+    require(maxBytes > 0) { "maxBytes must be positive" }
+    val output = ByteArrayOutputStream(minOf(maxBytes, 1024))
+    while (true) {
+        val next = input.read()
+        if (next < 0) return if (output.size() == 0) null else output.toByteArray().toString(Charsets.UTF_8)
+        if (next == 10) return output.toByteArray().toString(Charsets.UTF_8)
+        if (next == 13) continue
+        if (output.size() >= maxBytes) throw BoundedLineTooLongException(maxBytes)
+        output.write(next)
+    }
+}
+
 object TvHandoffClient {
+
     suspend fun send(device: TvDevice, payload: TvHandoffPayload): TvHandoffResponse =
         withContext(Dispatchers.IO) {
             val transferId = UUID.randomUUID().toString()
@@ -316,9 +431,11 @@ object TvHandoffClient {
                 socket.getOutputStream().flush()
                 requestSent = true
 
-                val line = socket.getInputStream().bufferedReader(Charsets.UTF_8).readLine()
-                    ?: throw TvHandoffException("目标设备没有返回交接结果", true)
-                if (line.length > 8_192) throw TvHandoffException("目标设备返回的数据过长", true)
+                val line = try {
+                    readBoundedUtf8Line(socket.getInputStream(), 8_192)
+                } catch (error: BoundedLineTooLongException) {
+                    throw TvHandoffException("目标设备返回的数据过长", true, error)
+                } ?: throw TvHandoffException("目标设备没有返回交接结果", true)
                 val reply = JSONObject(line)
                 if (reply.optString("transferId") != transferId) {
                     throw TvHandoffException("目标设备返回的交接编号不匹配", true)
