@@ -912,41 +912,12 @@ private fun BrowseScreen(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalArrangement = Arrangement.spacedBy(15.dp)
                     ) {
-                        // Preserve hot-search board headings; the grouped branch is intentional, not dead code.
-                        if (selectedTab == TvTab.SEARCH && submittedQuery.isBlank()) {
-                            model.hot?.boards.orEmpty().filter { it.items.isNotEmpty() }.forEachIndexed { boardIndex, board ->
-                                item(key = "hot-board-$boardIndex", span = { GridItemSpan(maxLineSpan) }) {
-                                    Text(
-                                        board.name,
-                                        modifier = Modifier.padding(top = 10.dp, bottom = 2.dp),
-                                        fontSize = 23.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = TvText
-                                    )
-                                }
-                                items(board.items, key = { item -> "hot-$boardIndex-${item.seriesId}-${item.position}" }) { item ->
-                                    CatalogCardView(
-                                        card = Card(
-                                            id = item.seriesId,
-                                            title = item.title,
-                                            cover = item.coverUrl,
-                                            sub = item.searchScore.ifEmpty { item.heat },
-                                            rank = item.position,
-                                            episodes = item.episodeCount
-                                        ),
-                                        covers = covers,
-                                        onClick = { onOpenSeries(item.seriesId) }
-                                    )
-                                }
-                            }
-                        } else {
-                            items(cards, key = { it.id }) { card ->
-                                CatalogCardView(
-                                    card = card,
-                                    covers = covers,
-                                    onClick = { onOpenSeries(card.id) },
-                                )
-                            }
+                        items(cards, key = { it.id }) { card ->
+                            CatalogCardView(
+                                card = card,
+                                covers = covers,
+                                onClick = { onOpenSeries(card.id) },
+                            )
                         }
                     }
                 }
