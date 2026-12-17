@@ -95,13 +95,16 @@ data class PlaybackLabConfig(
         return remainingMediaSeconds <= leadSeconds * speed.coerceIn(0.25f, 4f)
     }
 
+    /** Uses the same effective lead for scheduling and the displayed queue status. */
+    fun effectiveQueueLeadSeconds(): Int =
+        if (prefetchTimingId == "near_end") minOf(queueLeadSeconds, leadSeconds) else queueLeadSeconds
+
     fun shouldEnqueueNext(positionSeconds: Double, durationSeconds: Double, speed: Float): Boolean {
         if (transitionMode != EpisodeTransitionMode.QUEUE) return false
         if (!positionSeconds.isFinite() || !durationSeconds.isFinite() || durationSeconds <= 0.0) return false
         val remainingMediaSeconds = (durationSeconds - positionSeconds).coerceAtLeast(0.0)
-        val effectiveLead = if (prefetchTimingId == "near_end") minOf(queueLeadSeconds, leadSeconds) else queueLeadSeconds
         val safeSpeed = if (speed.isFinite()) speed.coerceIn(0.25f, 4f) else 1f
-        return remainingMediaSeconds <= effectiveLead * safeSpeed
+        return remainingMediaSeconds <= effectiveQueueLeadSeconds() * safeSpeed
     }
 
     fun toJson(): JSONObject = JSONObject()

@@ -57,8 +57,11 @@ class PlaybackLabConfigTest {
         assertFalse(config.shouldEnqueueNext(54.0, 100.0, 3f))
         assertFalse(config.copy(transitionModeId = EpisodeTransitionMode.CLASSIC.id).shouldEnqueueNext(99.0, 100.0, 1f))
         val nearEnd = config.copy(prefetchTimingId = "near_end", leadSeconds = 10)
+        assertEquals(10, nearEnd.effectiveQueueLeadSeconds())
         assertTrue(nearEnd.shouldEnqueueNext(70.0, 100.0, 3f))
         assertFalse(nearEnd.shouldEnqueueNext(69.0, 100.0, 3f))
+        assertEquals(5, nearEnd.copy(queueLeadSeconds = 5).effectiveQueueLeadSeconds())
+        assertEquals(15, config.effectiveQueueLeadSeconds())
     }
 
     @Test

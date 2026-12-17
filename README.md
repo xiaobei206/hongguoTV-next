@@ -1,7 +1,8 @@
-## 当前正式版本：v0.1.62 · OpenHongGuo SDK v1.1.3
+## 当前源码版本：v0.1.65 · OpenHongGuo SDK v1.1.3
 
-- 固定自有 OpenHongGuo v1.1.3（commit `1709879da9a20c520e66fc12aeaacadd3419011f`），修复明文 video_tab 视频被旧 DRM 字段误判的问题。
-- 保留 TV Next 的 MiniReel 身份隔离、CENC/Range、Media3、API 23 及正式签名校验。真实电视解码与连续播放仍需目标设备验收。
+- 修复方案 A 在暂停/切后台超过一次轮询间隔后丢失队列等待器的问题；暂停、缓冲时等待器保留，恢复播放后按有效片尾提前量入队。
+- 统一 near_end 队列提前量和状态文案，避免下一集同时被 RAM 正文预取与 Media3 队列读取；跨季切入时回收旧季预热 URI。
+- 保留自有 OpenHongGuo v1.1.3、CENC/Range、Media3、API 23、NYHS-360A 定向 SurfaceView/同步队列策略及正式签名校验。真实电视连续播放仍需目标设备验收。
 
 <p align="center">
   <img src="app/src/main/res/drawable-nodpi/tv_brand_banner.webp" alt="红果 TV Next" width="640">

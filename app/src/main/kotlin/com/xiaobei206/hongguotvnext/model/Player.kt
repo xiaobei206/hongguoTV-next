@@ -919,6 +919,7 @@ class Player internal constructor(
         prewarmStatus = "正在准备后续集播放资源"
         prefetchJob = app.scope.launch {
             val prepared = mutableListOf<Pair<Int, PrefetchedStream>>()
+            var queueCandidateUri: String? = null
             try {
                 for (offset in 1..config.resourceDepth) {
                     if (!prewarmStillValid(sp, currentNumber, currentGen)) break
@@ -999,10 +1000,14 @@ class Player internal constructor(
                     }
                     prefetchedStreams[nextEpisode.id] = warm
                     prepared += nextEpisode.number to warm
-                    if (offset == 1 && config.transitionMode == EpisodeTransitionMode.QUEUE) armQueueForNextEpisode(sp, currentNumber, currentGen, targetSp, nextEpisode, warm)
+                    if (offset == 1 && config.transitionMode == EpisodeTransitionMode.QUEUE) {
+                        queueCandidateUri = warm.uri
+                        armQueueForNextEpisode(sp, currentNumber, currentGen, targetSp, nextEpisode, warm)
+                    }
                     prewarmEpisodes = prepared.map { it.first }
                     prewarmStatus = "已准备第 " + nextEpisode.number + " 集的链接、文件信息和 CENC 布局"
                     val protectedUris = prepared.mapTo(HashSet()) { it.second.uri }
+                    queuedNext?.uri?.let { protectedUris.add(it) }
                     while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
                         val oldestId = prefetchedStreams.entries.firstOrNull { it.value.uri !in protectedUris }?.key ?: break
                         val stale = prefetchedStreams.remove(oldestId)
@@ -1025,6 +1030,16 @@ class Player internal constructor(
                 if (shouldFetchBody) {
                     for ((index, item) in prepared.withIndex()) {
                         if (!prewarmStillValid(sp, currentNumber, currentGen)) break
+                        if (queuedNext?.uri == item.second.uri) continue
+                        // At the near_end boundary, let Media3 own the next episode instead of racing RAM prefetch.
+                        if (
+                            config.transitionMode == EpisodeTransitionMode.QUEUE &&
+                            config.prefetchTimingId == "near_end" &&
+                            queueCandidateUri == item.second.uri
+                        ) {
+                            debugLog { "prewarm body skipped: next episode is owned by the Media3 queue" }
+                            continue
+                        }
                         val stats = streams.stats()
                         val free = (stats.memoryEffectiveBudgetBytes - stats.memoryAllocatedBytes).coerceAtLeast(0L)
                         // Give the next episode first claim on free RAM; later episodes may use only what remains.
@@ -1067,6 +1082,16 @@ class Player internal constructor(
         gen == currentGen && seriesID == sp.id && number == currentNumber &&
             state == PlayerState.Playing && !paused && isPresented &&
             app.playbackLab.config.prewarmEnabled
+
+    // Queue scheduling survives pause/buffering; only identity, visibility or config changes invalidate it.
+    private fun queueStillRelevant(sp: SeriesPage, currentNumber: Int, currentGen: Int): Boolean {
+        val config = app.playbackLab.config.normalized()
+        return gen == currentGen && seriesID == sp.id && number == currentNumber &&
+            episodeID.isNotEmpty() && isPresented &&
+            state != PlayerState.Idle && state != PlayerState.ResettingDevice &&
+            state !is PlayerState.Failed &&
+            config.prewarmEnabled && config.transitionMode == EpisodeTransitionMode.QUEUE
+    }
 
     private fun defaultQueueStatus(): String = when {
         app.playbackLab.config.transitionMode != EpisodeTransitionMode.QUEUE -> "默认方案（单集播完切换）"
@@ -1122,15 +1147,19 @@ class Player internal constructor(
             return
         }
         queueJob?.cancel()
-        queueStatus = "方案 A 待命（距片尾 ${config.queueLeadSeconds} 秒预排第 ${next.number} 集）"
+        queueStatus = "方案 A 待命（距片尾 ${config.effectiveQueueLeadSeconds()} 秒预排第 ${next.number} 集）"
         queueJob = app.scope.launch {
-            while (prewarmStillValid(currentSp, currentNumber, currentGen) &&
-                app.playbackLab.config.transitionMode == EpisodeTransitionMode.QUEUE &&
+            while (
+                queueStillRelevant(currentSp, currentNumber, currentGen) &&
                 sleep != Sleep.EndOfEpisode &&
-                !app.playbackLab.config.normalized().shouldEnqueueNext(video.position, video.duration, video.speed)
+                !(
+                    state == PlayerState.Playing && !paused && video.status == TimeControl.PLAYING &&
+                        app.playbackLab.config.normalized().shouldEnqueueNext(
+                            video.position, video.duration, video.speed,
+                        )
+                )
             ) delay(250L)
-            if (!prewarmStillValid(currentSp, currentNumber, currentGen)) return@launch
-            if (app.playbackLab.config.transitionMode != EpisodeTransitionMode.QUEUE) return@launch
+            if (!queueStillRelevant(currentSp, currentNumber, currentGen)) return@launch
             if (sleep == Sleep.EndOfEpisode) {
                 clearQueuedNext("定时播完本集停止，已暂缓队尾预排")
                 return@launch
@@ -1171,6 +1200,7 @@ class Player internal constructor(
         episodeID = queued.episodeId
         foregroundTargetEpisodeId = queued.episodeId
         activeStreamUri = queued.uri
+        if (previousSeriesId != queued.seriesId) clearPrefetchedStreams(exceptUri = queued.uri)
         start = 0.0
         startPaused = false
         pending = false
@@ -1201,7 +1231,12 @@ class Player internal constructor(
         playbackDebugLog { "queue: promoted ${queued.seriesId}#${queued.number} (${queued.episodeId})" }
         if (app.playbackLab.config.transitionMode == EpisodeTransitionMode.QUEUE &&
             state == PlayerState.Playing && !paused && isPresented
-        ) prefetch(nextPage)
+        ) {
+            prewarmNeedsResume = false
+            prefetch(nextPage)
+        } else if (app.playbackLab.config.prewarmEnabled) {
+            prewarmNeedsResume = true
+        }
     }
 
     private fun progress() {

@@ -492,6 +492,67 @@ class CatalogTest {
     }
 
     @Test
+    fun pauseAndResumeBeforeQueueWindowStillEnqueuesNextEpisode() = runTest {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        catalog.playable("1", 3)
+        video.duration = 100.0
+        val preparedNext = CountDownLatch(1)
+        val streams = object : Streams {
+            override fun register(sources: List<String>, key: ByteArray?): String =
+                "kaixinguo-stream://episode/legacy"
+
+            override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
+                val episode = cacheId.split("|").getOrNull(1).orEmpty()
+                return "kaixinguo-stream://episode/$episode"
+            }
+
+            override fun prepare(uri: String) {
+                if (uri.endsWith("/1e2")) preparedNext.countDown()
+            }
+        }
+        val model = testModel(backgroundScope, catalog, video, streams = streams)
+        model.updatePlaybackLabConfig(PlaybackLabConfig.forPreset(PlaybackLabPreset.BALANCED))
+        model.player.play("1", 1)
+        runCurrent()
+        video.position = 20.0
+        video.reports(TimeControl.PLAYING)
+
+        var attempts = 0
+        while (preparedNext.count > 0L && attempts < 100) {
+            runCurrent()
+            Thread.sleep(5)
+            attempts++
+        }
+        runCurrent()
+        assertEquals("下一集播放资源应预热成功", 0L, preparedNext.count)
+
+        val queueDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (!model.player.queueStatus.contains("距片尾") && System.nanoTime() < queueDeadline) {
+            runCurrent()
+            Thread.sleep(5)
+        }
+        runCurrent()
+        assertTrue("预热后应启动独立队列等待器", model.player.queueStatus.contains("距片尾"))
+        assertTrue("片尾窗口前不应提前入队", video.queued.isEmpty())
+
+        // One second exceeds the queue poll interval. The waiter must survive the pause.
+        video.reports(TimeControl.PAUSED)
+        advanceTimeBy(1_000L)
+        runCurrent()
+        video.reports(TimeControl.PLAYING)
+        video.position = 86.0
+        advanceTimeBy(500L)
+        runCurrent()
+
+        assertEquals(
+            "暂停恢复后到达片尾窗口仍应将第 2 集排入队尾",
+            "1e2",
+            video.queued.singleOrNull()?.episodeId,
+        )
+    }
+
+    @Test
     fun queueModeCanPrepareNextSeasonFirstEpisode() = runTest {
         val fixture = preparedCrossSeasonQueueFixture()
         val (catalog, video, model, _) = fixture
