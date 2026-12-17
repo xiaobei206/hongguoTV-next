@@ -237,11 +237,11 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
                         }
                     }
                     // Keep the in-flight slot until its callback/timeout arrives.
-                }
-                devices.entries.toList().forEach { entry ->
-                    val device = entry.value
-                    if (device.serviceName == serviceInfo.serviceName && device.deviceType == deviceType) {
-                        devices.remove(entry.key, device)
+                    devices.entries.toList().forEach { entry ->
+                        val device = entry.value
+                        if (device.serviceName == serviceInfo.serviceName && device.deviceType == deviceType) {
+                            devices.remove(entry.key, device)
+                        }
                     }
                 }
                 if (generation == discoveryGeneration) publish(generation)
@@ -319,7 +319,7 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
     ) {
         if (!completed.compareAndSet(false, true)) return
         mainHandler.removeCallbacks(timeoutTask)
-        var device: TvDevice? = null
+        var changed = false
         synchronized(resolveLock) {
             if (activeCompletion === completed) {
                 activeCompletion = null
@@ -329,7 +329,11 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
             queuedOrResolving.remove(pending.key)
             if (pending.generation == discoveryGeneration) {
                 if (info != null && discoveredKeys.contains(pending.key)) {
-                    device = toDevice(info, pending.deviceType)
+                    val device = toDevice(info, pending.deviceType)
+                    if (device != null) {
+                        devices[device.key] = device
+                        changed = true
+                    }
                 } else if (timedOut) {
                     Log.w(TAG, "Resolve timed out: ${pending.serviceInfo.serviceName}")
                 } else if (failure != null) {
@@ -340,12 +344,7 @@ class TvDiscovery(context: Context, private val selfDeviceId: String? = null) {
                 pumpNextResolveLocked(pending.generation)
             }
         }
-        device?.let {
-            if (pending.generation == discoveryGeneration) {
-                devices[it.key] = it
-                publish(pending.generation)
-            }
-        }
+        if (changed && pending.generation == discoveryGeneration) publish(pending.generation)
     }
 
     private fun toDevice(info: NsdServiceInfo, deviceType: String): TvDevice? {
