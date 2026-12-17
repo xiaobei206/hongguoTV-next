@@ -501,6 +501,7 @@ class MainActivity : ComponentActivity() {
                     }?.first
                 }
                 val current = handoffGeneration == handoffToken &&
+                    model.player.isPresented &&
                     model.player.seriesID == request.seriesId &&
                     model.player.number == request.episode
                 val server = tvApp.handoffServer
