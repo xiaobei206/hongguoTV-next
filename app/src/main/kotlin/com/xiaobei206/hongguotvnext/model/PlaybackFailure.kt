@@ -117,7 +117,7 @@ data class PlaybackFailure(
         get() = sdkCode == ErrorCode.ANONYMOUS_LIMITED.name || sdkCode == ErrorCode.DEVICE_REJECTED.name
 
     fun toReport(): String = buildString {
-        appendLine("开心果 Android 播放故障诊断")
+        appendLine("红果 TV Next 播放故障诊断")
         appendLine("时间：" + occurredAt)
         appendLine("Episode ID：" + episodeId)
         appendLine("SDK 错误代码：" + sdkCode)
@@ -135,7 +135,7 @@ data class PlaybackFailure(
         appendLine("响应体说明：" + responseBodyNote)
         appendLine("SDK 建议可重试：" + retryable)
         appendLine("SDK 建议等待：" + retryAfterMs + " ms")
-        appendLine("手机和设备环境：" + SdkDiagnostics.environmentSummary())
+        appendLine("电视和设备环境：" + SdkDiagnostics.environmentSummary())
         appendLine("隐私说明：匿名标识只显示短摘要；不记录原始设备 ID、Cookie、Token、签名或完整响应体。")
         appendLine("最近 SDK 请求记录：")
         if (events.isEmpty()) appendLine("（无）")

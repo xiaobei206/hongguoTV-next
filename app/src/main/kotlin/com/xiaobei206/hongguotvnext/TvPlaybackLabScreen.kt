@@ -182,7 +182,9 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
                 draft = model.playbackLab.config
             }, Modifier.weight(1f), prominent = true)
             LabActionCard("恢复默认", "恢复均衡流畅与 RAM 自动管理", {
-                draft = PlaybackLabConfig.forPreset(PlaybackLabPreset.BALANCED)
+                val defaults = PlaybackLabConfig.forPreset(PlaybackLabPreset.BALANCED)
+                model.updatePlaybackLabConfig(defaults)
+                draft = model.playbackLab.config
             }, Modifier.weight(1f))
             LabActionCard("返回设置", "不影响当前播放", onBack, Modifier.weight(1f))
         }
@@ -248,9 +250,9 @@ private fun LabMetric(label: String, value: String, modifier: Modifier = Modifie
 private fun formatLabBytes(bytes: Long): String {
     val value = bytes.coerceAtLeast(0L)
     return when {
-        value >= 1024L * 1024L * 1024L -> String.format("%.1f GiB", value / (1024.0 * 1024.0 * 1024.0))
-        value >= 1024L * 1024L -> String.format("%.1f MiB", value / (1024.0 * 1024.0))
-        value >= 1024L -> String.format("%.0f KiB", value / 1024.0)
+        value >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f GiB", value / (1024.0 * 1024.0 * 1024.0))
+        value >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MiB", value / (1024.0 * 1024.0))
+        value >= 1024L -> String.format(java.util.Locale.US, "%.0f KiB", value / 1024.0)
         else -> "$value B"
     }
 }

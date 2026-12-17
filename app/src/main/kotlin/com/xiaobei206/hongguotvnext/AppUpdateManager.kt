@@ -249,6 +249,14 @@ internal object AppUpdateManager {
                 DebugCategory.UPDATE_INSTALL,
                 "安装包下载并校验成功：name=${destination.name}; bytes=${destination.length()}; sha256_verified=true",
             )
+            // Only a newly verified package may be used; remove stale packages to reclaim app-private storage.
+            directory.listFiles()?.forEach { old ->
+                if (old.isFile && old.name != destination.name &&
+                    (old.name.endsWith(".apk", ignoreCase = true) || old.name.endsWith(".part", ignoreCase = true))
+                ) {
+                    runCatching { old.delete() }
+                }
+            }
             return destination
         } catch (error: Throwable) {
             temporary.delete()

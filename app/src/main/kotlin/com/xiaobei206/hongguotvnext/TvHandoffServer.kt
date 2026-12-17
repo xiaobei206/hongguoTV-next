@@ -10,6 +10,7 @@ import java.io.ByteArrayOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
@@ -87,6 +88,7 @@ class TvHandoffServer(context: Context) {
     }
 
     private val started = AtomicBoolean(false)
+    private val recentTransferIds = LinkedHashMap<String, Long>(32, 0.75f, true)
 
     val deviceId: String = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
         ?: UUID.randomUUID().toString().also { prefs.edit().putString("device_id", it).apply() }
@@ -128,6 +130,11 @@ class TvHandoffServer(context: Context) {
                 server.reuseAddress = true
                 server.bind(InetSocketAddress(0))
                 serverSocket = server
+                if (!started.get()) {
+                    runCatching { server.close() }
+                    if (serverSocket === server) serverSocket = null
+                    return@execute
+                }
                 val boundPort = server.localPort
                 runOnNsdThread {
                     serverPort = boundPort
@@ -316,7 +323,7 @@ class TvHandoffServer(context: Context) {
     private fun handleClient(socket: Socket) {
         socket.use { client ->
             try {
-                client.soTimeout = 40_000
+                client.soTimeout = 5_000
                 val requestText = readRequest(client) ?: run {
                     writeReply(client, TvHandoffReply("", false, "请求为空", deviceId))
                     return
@@ -335,6 +342,11 @@ class TvHandoffServer(context: Context) {
                     writeReply(client, TvHandoffReply(request.transferId, false, "请先在电视上打开 hongguoTV 并保持运行", deviceId))
                     return
                 }
+                if (!rememberTransferOnce(request.transferId)) {
+                    writeReply(client, TvHandoffReply(request.transferId, false, "已忽略重复的接力任务", deviceId))
+                    return
+                }
+                client.soTimeout = 40_000
 
                 val latch = CountDownLatch(1)
                 val completed = AtomicBoolean(false)
@@ -370,6 +382,25 @@ class TvHandoffServer(context: Context) {
                 runCatching { writeReply(client, TvHandoffReply("", false, e.message ?: "电视接收请求失败", deviceId)) }
             }
         }
+    }
+
+    @Synchronized
+    private fun rememberTransferOnce(transferId: String): Boolean {
+        val now = System.currentTimeMillis()
+        val iterator = recentTransferIds.entries.iterator()
+        while (iterator.hasNext()) {
+            if (now - iterator.next().value >= 60_000L) iterator.remove()
+        }
+        if (recentTransferIds.containsKey(transferId)) return false
+        recentTransferIds[transferId] = now
+        while (recentTransferIds.size > 32) {
+            val oldest = recentTransferIds.keys.iterator()
+            if (oldest.hasNext()) {
+                oldest.next()
+                oldest.remove()
+            } else break
+        }
+        return true
     }
 
     private fun readRequest(socket: Socket): String? {

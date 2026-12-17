@@ -492,6 +492,7 @@ fun DiagnosticsScreen(
                             resetInProgress = true
                             DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：开始")
                             val result = runCatching { model?.catalog?.resetDevice() ?: error("SDK 尚未初始化") }
+                            if (result.isSuccess) model?.player?.invalidateAfterDeviceReset()
                             if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) SdkDiagnostics.recordManualReset(result.isSuccess)
                             resetStatus = result.fold(
                                 { "更换成功 · ${java.time.Instant.now()}" },

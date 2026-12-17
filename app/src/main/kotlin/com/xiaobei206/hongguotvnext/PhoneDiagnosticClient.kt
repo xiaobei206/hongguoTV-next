@@ -1,5 +1,6 @@
 package com.xiaobei206.hongguotvnext
 
+import com.xiaobei206.hongguotvnext.cast.readBoundedUtf8Line
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
@@ -414,7 +415,7 @@ object PhoneDiagnosticClient {
             socket.getOutputStream().write(encoded)
             socket.getOutputStream().flush()
             record(logger, "diagnostic payload sent bytes=${encoded.size} waiting_for_ack=true")
-            val line = socket.getInputStream().bufferedReader(Charsets.UTF_8).readLine()
+            val line = readBoundedUtf8Line(socket.getInputStream(), MAX_REPLY_CHARS * 4)
                 ?: throw IllegalStateException("手机没有返回接收回执")
             if (line.length > MAX_REPLY_CHARS) throw IllegalStateException("手机回执过长")
             val reply = JSONObject(line)
