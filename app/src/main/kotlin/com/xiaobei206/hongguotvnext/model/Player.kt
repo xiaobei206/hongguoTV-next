@@ -82,6 +82,11 @@ interface Video {
 /** Streams makes an episode's file on the CDN playable, decrypting it with its key, and returns its URI. */
 fun interface Streams {
     fun register(sources: List<String>, key: ByteArray?): String
+
+    /** Stable series/episode/quality identity keeps rotating signed URLs reusable without cross-episode aliases. */
+    fun register(sources: List<String>, key: ByteArray?, cacheId: String): String =
+        register(sources, key)
+
     fun configure(config: PlaybackLabConfig) {}
     fun prepare(uri: String) {}
     fun shouldPrefetchMediaBody(): Boolean = false
