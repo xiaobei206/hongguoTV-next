@@ -175,6 +175,24 @@ class CencTest {
     }
 
     @Test
+    fun rejectsTooManyTopLevelBoxesInKnownLengthFile() {
+        val box = byteArrayOf(
+            0, 0, 0, 8,
+            'f'.code.toByte(), 'r'.code.toByte(), 'e'.code.toByte(), 'e'.code.toByte(),
+        )
+        val total = 100_001L * box.size.toLong()
+        val fetch = Fetch { offset, count ->
+            ByteArray(count.toInt()) { index ->
+                box[((offset + index.toLong()) % box.size.toLong()).toInt()]
+            }
+        }
+        val error = assertThrows(CencException::class.java) {
+            findMoov(total, fetch)
+        }
+        assertTrue(error.message.orEmpty().contains("too many top-level boxes"))
+    }
+
+    @Test
     fun rejectsOversizedStszSampleCountBeforeAllocating() {
         val sample = TestFile(Info.SENC)
         val malformed = sample.file.copyOf()

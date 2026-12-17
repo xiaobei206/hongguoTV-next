@@ -407,8 +407,11 @@ class Player internal constructor(
         val warmed = oldWarm?.takeIf {
             it.result === r && it.quality == targetQuality && it.cacheId == cacheId
         }
-        if (oldWarm != null && warmed == null && oldWarm.uri != activeStreamUri) streams.releaseMemory(oldWarm.uri)
         val uri = warmed?.uri ?: streams.register(sources, key, cacheId)
+        // A fresh resolve may rotate signed URLs while StreamRegistry keeps the stable cache URI.
+        if (oldWarm != null && oldWarm.uri != uri && oldWarm.uri != activeStreamUri) {
+            streams.releaseMemory(oldWarm.uri)
+        }
         activeStreamUri?.takeIf { it != uri }?.let(streams::releaseMemory)
         activeStreamUri = uri
         val qualityCodecs = sourcesAvailable

@@ -200,13 +200,15 @@ internal const val MAX_MOOV_BYTES = 32L * 1024L * 1024L
 private const val MAX_MOOV_SIZE_BYTES = MAX_MOOV_BYTES
 private const val MAX_AUX_SIZE_BYTES = 32L * 1024L * 1024L
 private const val MAX_SAMPLE_COUNT = 500_000L
+private const val MAX_TOP_LEVEL_BOXES = 100_000
 
 internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
     if (total < 8L) throw CencException("cenc: file too small")
     val probe = 64L shl 10
     val head = fetch.read(0, minOf(probe, total))
     var off = 0L
-    while (off <= total - 8L) {
+    var boxes = 0
+    while (off <= total - 8L && boxes < MAX_TOP_LEVEL_BOXES) {
         val hdr = if (off <= head.size.toLong() - 16L) {
             head.copyOfRange(off.toInt(), off.toInt() + 16)
         } else {
@@ -238,6 +240,10 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
             return off to moov
         }
         off += size
+        boxes++
+    }
+    if (boxes >= MAX_TOP_LEVEL_BOXES) {
+        throw CencException("cenc: too many top-level boxes without moov")
     }
     throw CencException("cenc: no moov box")
 }
@@ -251,7 +257,7 @@ internal fun findMoov(total: Long, fetch: Fetch): Pair<Long, ByteArray> {
 internal fun findMoovUnknownLength(fetch: Fetch): Pair<Long, ByteArray> {
     var off = 0L
     var boxes = 0
-    while (boxes < 100_000) {
+    while (boxes < MAX_TOP_LEVEL_BOXES) {
         val hdr = fetch.read(off, 16)
         if (hdr.size < 8) throw CencException("cenc: short top-level box header at $off")
         var size = be32(hdr, 0)

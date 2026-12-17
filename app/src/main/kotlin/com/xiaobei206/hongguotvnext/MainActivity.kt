@@ -74,7 +74,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -189,6 +188,8 @@ class MainActivity : ComponentActivity() {
     private var playerReturnScreen by mutableStateOf(TvScreen.BROWSE)
     private var handoffEnabled by mutableStateOf(true)
     private var handoffGeneration by mutableStateOf(0L)
+    private var backgroundAbortedHandoffToken: Long? = null
+    private var handoffStopRecorded = false
     private var displayCalibration by mutableStateOf(DisplayCalibration())
     private val calibrationPreferences get() = getSharedPreferences("display_calibration", Context.MODE_PRIVATE)
 
@@ -351,6 +352,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // A direct destroy without onStop must also be reported as a lifecycle abort.
+        if (!handoffStopRecorded) backgroundAbortedHandoffToken = handoffGeneration
         // Trigger the application-scoped handoff waiter to reply immediately instead of waiting for socket timeout.
         handoffGeneration++
         super.onDestroy()
@@ -421,6 +424,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        handoffStopRecorded = false
         tvApp.handoffServer?.let { server ->
             server.listener = if (server.enabled) ::handleHandoffRequest else null
             server.setForeground(true)
@@ -429,7 +433,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
-        // A handoff that loses the foreground must not keep the TCP client waiting for the playback timeout.
+        // Leaving the foreground is not a competing playback request; report the actual abort reason.
+        backgroundAbortedHandoffToken = handoffGeneration
+        handoffStopRecorded = true
         handoffGeneration++
         tvApp.handoffServer?.let { server ->
             server.listener = null
@@ -532,9 +538,14 @@ class MainActivity : ComponentActivity() {
                         model.player.number == request.episode
                     val current = sameTarget && model.player.isPresented
                     val result = when {
-                        !sameTarget -> TvHandoffReply(
-                            request.transferId, false, "电视播放任务已被其他操作替代", server?.deviceId.orEmpty()
-                        )
+                        !sameTarget -> {
+                            val message = if (backgroundAbortedHandoffToken == handoffToken) {
+                                "电视已退到后台，接力已中止"
+                            } else {
+                                "电视播放任务已被其他操作替代"
+                            }
+                            TvHandoffReply(request.transferId, false, message, server?.deviceId.orEmpty())
+                        }
                         !current || state == PlayerState.Idle -> {
                             if (screen == TvScreen.PLAYER) screen = playerReturnScreen
                             TvHandoffReply(
