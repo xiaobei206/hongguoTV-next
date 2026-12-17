@@ -12,10 +12,10 @@ class PlaybackMediaCacheTest {
         val allocated = 128L * 1024L * 1024L
         assertNull(ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, allocated))
         assertNull(ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE, allocated))
-        assertEquals(allocated / 2L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, allocated))
-        assertEquals(allocated / 2L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, allocated))
-        assertEquals(allocated / 4L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, allocated))
-        assertEquals(0L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE, allocated))
+        assertEquals(allocated / 2L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, allocated) ?: -1L)
+        assertEquals(allocated / 2L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, allocated) ?: -1L)
+        assertEquals(allocated / 4L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, allocated) ?: -1L)
+        assertEquals(0L, ramTrimTargetBytes(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE, allocated) ?: -1L)
     }
 
     @Test
