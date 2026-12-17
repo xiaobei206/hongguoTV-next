@@ -17,8 +17,8 @@ class StreamCacheIdentityTest {
         assertEquals("https://cdn.example/episode.mp4?quality=720", first)
         assertEquals(first, rotated)
         assertEquals(
-            streamCacheIdentityDigest(listOf(first), byteArrayOf(1, 2, 3, 4)),
-            streamCacheIdentityDigest(listOf(rotated), byteArrayOf(1, 2, 3, 4)),
+            streamCacheIdentityDigest("series|episode|720p", listOf(first), byteArrayOf(1, 2, 3, 4)),
+            streamCacheIdentityDigest("series|episode|720p", listOf(rotated), byteArrayOf(1, 2, 3, 4)),
         )
     }
 
@@ -29,11 +29,13 @@ class StreamCacheIdentityTest {
         val otherEpisode = canonicalMediaCacheKey("https://cdn.example/other.mp4?token=two")
         val key = byteArrayOf(7, 8, 9, 10)
 
-        val original = streamCacheIdentityDigest(listOf(source), key)
-        assertEquals(original, streamCacheIdentityDigest(listOf(rotated), key))
-        assertNotEquals(original, streamCacheIdentityDigest(listOf(source), byteArrayOf(7, 8, 9, 11)))
-        assertNotEquals(original, streamCacheIdentityDigest(listOf(otherEpisode), key))
-        assertNotEquals(original, streamCacheIdentityDigest(listOf(source), null))
+        val original = streamCacheIdentityDigest("series|episode|720p", listOf(source), key)
+        assertEquals(original, streamCacheIdentityDigest("series|episode|720p", listOf(rotated), key))
+        assertNotEquals(original, streamCacheIdentityDigest("series|other-episode|720p", listOf(source), key))
+        assertNotEquals(original, streamCacheIdentityDigest("series|episode|1080p", listOf(source), key))
+        assertNotEquals(original, streamCacheIdentityDigest("series|episode|720p", listOf(source), byteArrayOf(7, 8, 9, 11)))
+        assertNotEquals(original, streamCacheIdentityDigest("series|episode|720p", listOf(otherEpisode), key))
+        assertNotEquals(original, streamCacheIdentityDigest("series|episode|720p", listOf(source), null))
     }
 
     @Test
