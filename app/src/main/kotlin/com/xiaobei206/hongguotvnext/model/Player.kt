@@ -216,7 +216,7 @@ class Player internal constructor(
     private var gen = 0 // tells this start from later ones
     private var pending = false // waits for the series to load
     private var episodeID = "" // the episode the video plays
-    private val futures = HashMap<String, Future>()
+    private val futures = LinkedHashMap<String, Future>(64, 0.75f, true)
     private var prefetchJob: Job? = null
     private var activeStreamUri: String? = null
     var prewarmStatus by mutableStateOf("待命")
@@ -357,7 +357,12 @@ class Player internal constructor(
         f.result = app.scope.async {
             attempt { app.catalog.resolvePlayback(id) }.also { f.outcome = it }
         }
+        futures.remove(id)
         futures[id] = f
+        while (futures.size > 64) {
+            val oldest = futures.keys.firstOrNull { it != episodeID && it != id } ?: break
+            futures.remove(oldest)
+        }
         return f
     }
 
