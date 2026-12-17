@@ -922,12 +922,39 @@ class Player internal constructor(
             try {
                 for (offset in 1..config.resourceDepth) {
                     if (!prewarmStillValid(sp, currentNumber, currentGen)) break
-                    val nextNumber = currentNumber + offset
-                    val next = sp.episode(nextNumber) ?: break
-                    if (!next.playable) continue
-                    prewarmStatus = "正在准备第 " + nextNumber + " 集的播放资源"
+                    var targetSp = sp
+                    var next = sp.episode(currentNumber + offset)
+                    if (next == null && offset == 1 && config.transitionMode == EpisodeTransitionMode.QUEUE) {
+                        // Season metadata may arrive after the active episode starts; wait briefly before falling back.
+                        var seasonWaitMs = 0
+                        while (sp.series?.isMultiSeason == true && sp.seasons == null && seasonWaitMs < 8_000) {
+                            if (!prewarmStillValid(sp, currentNumber, currentGen)) return@launch
+                            delay(100)
+                            seasonWaitMs += 100
+                        }
+                        val following = app.following(sp, currentNumber)
+                        if (following != null && following.first != sp.id) {
+                            targetSp = app.seriesPage(following.first)
+                            var directoryWaitMs = 0
+                            while (directoryWaitMs < 8_000 &&
+                                (targetSp.series == null || targetSp.episode(following.second) == null)
+                            ) {
+                                if (!prewarmStillValid(sp, currentNumber, currentGen)) return@launch
+                                delay(100)
+                                directoryWaitMs += 100
+                            }
+                            next = targetSp.episode(following.second)
+                            if (targetSp.series == null || next == null) {
+                                prewarmStatus = "跨季下一集信息未及时就绪，将回退正常切集"
+                                break
+                            }
+                        }
+                    }
+                    val nextEpisode = next ?: break
+                    if (!nextEpisode.playable) continue
+                    prewarmStatus = "正在准备第 " + nextEpisode.number + " 集的播放资源"
                     val result = try {
-                        resolve(next).result.await().getOrThrow()
+                        resolve(nextEpisode).result.await().getOrThrow()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -944,9 +971,9 @@ class Player internal constructor(
                         key = hexBytes(contentKey.key)
                         if (key.size != 16) continue
                     }
-                    val cacheId = "${sp.id}|${next.id}|${lines(stream)}|${stream.codec}|${stream.width}x${stream.height}|${stream.bitrate}"
+                    val cacheId = "${targetSp.id}|${nextEpisode.id}|${lines(stream)}|${stream.codec}|${stream.width}x${stream.height}|${stream.bitrate}"
                     // Refresh insertion-order LRU on a cache hit and validate the exact selected stream.
-                    val existing = prefetchedStreams.remove(next.id)
+                    val existing = prefetchedStreams.remove(nextEpisode.id)
                     val warm = if (
                         existing != null && existing.result === result &&
                         existing.quality == preferredQuality && existing.cacheId == cacheId
@@ -961,20 +988,20 @@ class Player internal constructor(
                             runInterruptible(Dispatchers.IO) { streams.prepare(uri) }
                         } catch (e: CancellationException) {
                             // play() records its target before cancelling this job; a matching episode is being promoted.
-                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) streams.releaseMemory(uri)
+                            if (uri != activeStreamUri && nextEpisode.id != foregroundTargetEpisodeId) streams.releaseMemory(uri)
                             throw e
                         } catch (e: Exception) {
-                            if (uri != activeStreamUri && next.id != foregroundTargetEpisodeId) streams.releaseMemory(uri)
+                            if (uri != activeStreamUri && nextEpisode.id != foregroundTargetEpisodeId) streams.releaseMemory(uri)
                             debugLog { "prewarm stream prepare failed: " + e.javaClass.simpleName }
                             continue
                         }
                         PrefetchedStream(result, preferredQuality, cacheId, uri)
                     }
-                    prefetchedStreams[next.id] = warm
-                    prepared += nextNumber to warm
-                    if (offset == 1 && config.transitionMode == EpisodeTransitionMode.QUEUE) armQueueForNextEpisode(sp, currentNumber, currentGen, next, warm)
+                    prefetchedStreams[nextEpisode.id] = warm
+                    prepared += nextEpisode.number to warm
+                    if (offset == 1 && config.transitionMode == EpisodeTransitionMode.QUEUE) armQueueForNextEpisode(sp, currentNumber, currentGen, targetSp, nextEpisode, warm)
                     prewarmEpisodes = prepared.map { it.first }
-                    prewarmStatus = "已准备第 " + nextNumber + " 集的链接、文件信息和 CENC 布局"
+                    prewarmStatus = "已准备第 " + nextEpisode.number + " 集的链接、文件信息和 CENC 布局"
                     val protectedUris = prepared.mapTo(HashSet()) { it.second.uri }
                     while (prefetchedStreams.size > (config.resourceDepth + 1).coerceAtLeast(2)) {
                         val oldestId = prefetchedStreams.entries.firstOrNull { it.value.uri !in protectedUris }?.key ?: break
@@ -1077,7 +1104,14 @@ class Player internal constructor(
         )
     }
 
-    private fun armQueueForNextEpisode(sp: SeriesPage, currentNumber: Int, currentGen: Int, next: Episode, warm: PrefetchedStream) {
+    private fun armQueueForNextEpisode(
+        currentSp: SeriesPage,
+        currentNumber: Int,
+        currentGen: Int,
+        targetSp: SeriesPage,
+        next: Episode,
+        warm: PrefetchedStream,
+    ) {
         val config = app.playbackLab.config.normalized()
         if (config.transitionMode != EpisodeTransitionMode.QUEUE) {
             clearQueuedNext("默认方案（单集播完切换）")
@@ -1090,18 +1124,18 @@ class Player internal constructor(
         queueJob?.cancel()
         queueStatus = "方案 A 待命（距片尾 ${config.queueLeadSeconds} 秒预排第 ${next.number} 集）"
         queueJob = app.scope.launch {
-            while (prewarmStillValid(sp, currentNumber, currentGen) &&
+            while (prewarmStillValid(currentSp, currentNumber, currentGen) &&
                 app.playbackLab.config.transitionMode == EpisodeTransitionMode.QUEUE &&
                 sleep != Sleep.EndOfEpisode &&
                 !app.playbackLab.config.normalized().shouldEnqueueNext(video.position, video.duration, video.speed)
             ) delay(250L)
-            if (!prewarmStillValid(sp, currentNumber, currentGen)) return@launch
+            if (!prewarmStillValid(currentSp, currentNumber, currentGen)) return@launch
             if (app.playbackLab.config.transitionMode != EpisodeTransitionMode.QUEUE) return@launch
             if (sleep == Sleep.EndOfEpisode) {
                 clearQueuedNext("定时播完本集停止，已暂缓队尾预排")
                 return@launch
             }
-            val built = buildQueuedEpisode(sp, next, warm)
+            val built = buildQueuedEpisode(targetSp, next, warm)
             if (built == null) {
                 clearQueuedNext("下一集链接或清晰度不再适用，播完后重新解析")
                 return@launch
@@ -1109,7 +1143,7 @@ class Player internal constructor(
             queuedNext = built
             video.enqueueNext(built.item)
             queueStatus = "方案 A 已预排第 ${next.number} 集到队尾"
-            playbackDebugLog { "queue: enqueued ${sp.id}#${next.number} (${next.id})" }
+            playbackDebugLog { "queue: enqueued ${targetSp.id}#${next.number} (${next.id})" }
         }
     }
 

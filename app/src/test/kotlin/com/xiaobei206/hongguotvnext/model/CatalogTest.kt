@@ -427,6 +427,63 @@ class CatalogTest {
         return QueueFixture(catalog, video, model, released)
     }
 
+    private suspend fun kotlinx.coroutines.test.TestScope.preparedCrossSeasonQueueFixture(): QueueFixture {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        catalog.playable("s1", 1)
+        catalog.series["s1"] = Series(
+            id = "s1", title = "剧第一季", episodeCount = 1,
+            platform = PlatformType.OUTER, isMultiSeason = true,
+        )
+        catalog.episodes["s1"] = episodes("s1", 1)
+        catalog.albums["s1"] = Album(seasons = listOf(
+            Season(seriesId = "s1", title = "剧第一季", episodeCount = 1),
+            Season(seriesId = "s2", title = "剧第二季", episodeCount = 2),
+        ))
+        catalog.playable("s2", 2)
+        video.duration = 100.0
+        val preparedNext = CountDownLatch(1)
+        val released = CopyOnWriteArrayList<String>()
+        val streams = object : Streams {
+            override fun register(sources: List<String>, key: ByteArray?): String =
+                "kaixinguo-stream://episode/legacy"
+
+            override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
+                val parts = cacheId.split("|")
+                return "kaixinguo-stream://episode/" + parts.getOrNull(0).orEmpty() + "/" + parts.getOrNull(1).orEmpty()
+            }
+
+            override fun prepare(uri: String) {
+                if (uri.endsWith("/s2e1")) preparedNext.countDown()
+            }
+
+            override fun releaseMemory(uri: String) { released += uri }
+        }
+        val model = testModel(backgroundScope, catalog, video, streams = streams)
+        model.updatePlaybackLabConfig(PlaybackLabConfig.forPreset(PlaybackLabPreset.BALANCED))
+        model.player.play("s1", 1)
+        runCurrent()
+        video.position = 85.0
+        video.reports(TimeControl.PLAYING)
+        runCurrent()
+        assertTrue("跨季下一集应等待并预热第 2 季第 1 集", preparedNext.await(3, TimeUnit.SECONDS))
+        runCurrent()
+        return QueueFixture(catalog, video, model, released)
+    }
+
+    @Test
+    fun queueModeCanPrepareNextSeasonFirstEpisode() = runTest {
+        val fixture = preparedCrossSeasonQueueFixture()
+        val (catalog, video, model, _) = fixture
+        assertEquals("s2e1", video.queued.single().episodeId)
+        video.advanceToQueued()
+        runCurrent()
+        assertEquals("s2", model.player.seriesID)
+        assertEquals(1, model.player.number)
+        assertEquals("s2e1", video.loaded?.episodeId)
+        assertTrue("跨季切入后应继续预热下一集", catalog.calls.contains("resolve:s2e2"))
+    }
+
     @Test
     fun queueModeEnqueuesNextEpisodeNearEndAndTransitionsSeamlessly() = runTest {
         val fixture = preparedQueueFixture()
