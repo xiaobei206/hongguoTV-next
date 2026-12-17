@@ -38,13 +38,15 @@ internal fun canonicalMediaCacheKey(raw: String): String {
     val query = withoutFragment.substring(queryAt + 1)
     if (query.isEmpty()) return base
     val parts = query.split('&')
-    val retained = parts.filterNot { component ->
+    fun queryName(component: String): String {
         val encodedName = component.substringBefore('=')
-        val decodedName = runCatching { URLDecoder.decode(encodedName, "UTF-8") }.getOrDefault(encodedName)
-        decodedName.lowercase(Locale.ROOT) in transientMediaQueryParameters
+        return runCatching { URLDecoder.decode(encodedName, "UTF-8") }.getOrDefault(encodedName)
     }
+    val retained = parts.filterNot { queryName(it).lowercase(Locale.ROOT) in transientMediaQueryParameters }
     if (retained.size == parts.size) return withoutFragment
-    return if (retained.isEmpty()) base else "$base?${retained.joinToString("&")}"
+    if (retained.isEmpty()) return base
+    val stable = retained.sortedWith(compareBy<String>({ queryName(it).lowercase(Locale.ROOT) }, { it }))
+    return "$base?${stable.joinToString("&")}"
 }
 
 private fun sha256Hex(bytes: ByteArray): String =
