@@ -18,6 +18,7 @@ import java.io.InterruptedIOException
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 
 private val transientMediaQueryParameters = setOf(
     "token", "access_token", "refresh_token", "signature", "sign", "sig",
@@ -55,9 +56,9 @@ private fun sha256Hex(bytes: ByteArray): String =
         .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
 /** Different CDN signatures reuse bytes only when both the canonical source set and content key match. */
-internal fun streamCacheIdentityDigest(canonicalSources: List<String>, key: ByteArray?): String {
+internal fun streamCacheIdentityDigest(cacheId: String, canonicalSources: List<String>, key: ByteArray?): String {
     val fingerprint = key?.let(::sha256Hex) ?: "clear"
-    val identity = canonicalSources.joinToString("\u0000") + "|key=" + fingerprint
+    val identity = cacheId + "|" + canonicalSources.joinToString("\u0000") + "|key=" + fingerprint
     return sha256Hex(identity.toByteArray(Charsets.UTF_8))
 }
 
@@ -72,10 +73,14 @@ class StreamRegistry(
 ) : Streams {
     private val streams = LinkedHashMap<String, StreamSource>(16, 0.75f, true)
 
-    override fun register(sources: List<String>, key: ByteArray?): String {
+    override fun register(sources: List<String>, key: ByteArray?): String =
+        register(sources, key, UUID.randomUUID().toString())
+
+    override fun register(sources: List<String>, key: ByteArray?, cacheId: String): String {
         require(sources.isNotEmpty()) { "没有可用的视频地址" }
+        require(cacheId.isNotBlank()) { "缺少稳定的剧集缓存身份" }
         val canonicalSources = sources.map(::canonicalMediaCacheKey)
-        val digest = streamCacheIdentityDigest(canonicalSources, key)
+        val digest = streamCacheIdentityDigest(cacheId, canonicalSources, key)
         val uri = "$SCHEME://episode/$digest.mp4"
         synchronized(this) {
             val current = streams[uri]
