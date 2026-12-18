@@ -67,7 +67,9 @@ class JSONFile<T : Any>(
         try {
             file.parentFile?.mkdirs()
             // Restore a previous file if a crash occurred between backup and replacement.
-            if (!file.exists() && backup.exists()) backup.renameTo(file)
+            if (!file.exists() && backup.exists() && !backup.renameTo(file)) {
+                throw IOException("无法恢复旧文件备份 ${backup.name}")
+            }
             val text = encode(x)
             FileOutputStream(tmp).use { out ->
                 out.write(text.toByteArray(Charsets.UTF_8))

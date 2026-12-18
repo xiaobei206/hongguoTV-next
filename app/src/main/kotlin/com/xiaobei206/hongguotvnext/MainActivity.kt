@@ -1767,30 +1767,34 @@ private fun SettingsScreen(
         } else if (file != null) {
             updateBusy = true
             scope.launch {
-                val result = runCatchingNonCancellation {
-                    withContext(Dispatchers.IO) {
-                        AppUpdateManager.copyToDocumentUri(context, file, destination)
-                    }
-                }
-                result.onSuccess { location ->
-                    exportedInstallLocation = location
-                    installerFallbackRequired = true
-                    updateStatus = "安装包已导出到系统文件选择器指定的位置；可通过电视卫士、可信文件管理器或局域网 ADB 覆盖安装"
-                }.onFailure { error ->
-                    val fallback = runCatchingNonCancellation {
+                try {
+                    val result = runCatchingNonCancellation {
                         withContext(Dispatchers.IO) {
-                            AppUpdateManager.copyToExternalCache(context, file)
+                            AppUpdateManager.copyToDocumentUri(context, file, destination)
                         }
                     }
-                    fallback.onSuccess { location ->
+                    result.onSuccess { location ->
                         exportedInstallLocation = location
                         installerFallbackRequired = true
-                        updateStatus = "系统文件选择器写入失败（${error.javaClass.simpleName}）；安装包已复制到备用目录：$location"
-                    }.onFailure { fallbackError ->
-                        updateStatus = "导出失败：${error.message ?: error.javaClass.simpleName}；备用目录也失败：${fallbackError.message ?: fallbackError.javaClass.simpleName}"
+                        updateStatus = "安装包已导出到系统文件选择器指定的位置；可通过电视卫士、可信文件管理器或局域网 ADB 覆盖安装"
+                    }.onFailure { error ->
+                        val fallback = runCatchingNonCancellation {
+                            withContext(Dispatchers.IO) {
+                                AppUpdateManager.copyToExternalCache(context, file)
+                            }
+                        }
+                        fallback.onSuccess { location ->
+                            exportedInstallLocation = location
+                            installerFallbackRequired = true
+                            updateStatus = "系统文件选择器写入失败（${error.javaClass.simpleName}）；安装包已复制到备用目录：$location"
+                        }.onFailure { fallbackError ->
+                            updateStatus = "导出失败：${error.message ?: error.javaClass.simpleName}；备用目录也失败：${fallbackError.message ?: fallbackError.javaClass.simpleName}"
+                        }
                     }
+                    updateBusy = false
+                } finally {
+                    updateBusy = false
                 }
-                updateBusy = false
             }
         }
     }
@@ -1824,17 +1828,21 @@ private fun SettingsScreen(
         if (updateBusy) return
         updateBusy = true
         scope.launch {
-            val result = runCatchingNonCancellation {
-                withContext(Dispatchers.IO) { AppUpdateManager.copyToExternalCache(context, file) }
+            try {
+                val result = runCatchingNonCancellation {
+                    withContext(Dispatchers.IO) { AppUpdateManager.copyToExternalCache(context, file) }
+                }
+                result.onSuccess { location ->
+                    exportedInstallLocation = location
+                    installerFallbackRequired = true
+                    updateStatus = "未找到可用的系统文件选择器${originalError?.let { "（${it.javaClass.simpleName}）" } ?: ""}；安装包已复制到备用目录：$location"
+                }.onFailure { error ->
+                    updateStatus = "安装包导出失败：${error.message ?: error.javaClass.simpleName}"
+                }
+                updateBusy = false
+            } finally {
+                updateBusy = false
             }
-            result.onSuccess { location ->
-                exportedInstallLocation = location
-                installerFallbackRequired = true
-                updateStatus = "未找到可用的系统文件选择器${originalError?.let { "（${it.javaClass.simpleName}）" } ?: ""}；安装包已复制到备用目录：$location"
-            }.onFailure { error ->
-                updateStatus = "安装包导出失败：${error.message ?: error.javaClass.simpleName}"
-            }
-            updateBusy = false
         }
     }
 
@@ -1851,19 +1859,23 @@ private fun SettingsScreen(
         updateBusy = true
         updateStatus = "正在导出已校验 APK 到公共 Download…"
         scope.launch {
-            val result = runCatchingNonCancellation {
-                withContext(Dispatchers.IO) { AppUpdateManager.exportToLegacyDownloads(context, file) }
-            }
-            result.onSuccess { location ->
-                exportedInstallLocation = location
-                installerFallbackRequired = true
-                updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
-            }.onFailure { error ->
+            try {
+                val result = runCatchingNonCancellation {
+                    withContext(Dispatchers.IO) { AppUpdateManager.exportToLegacyDownloads(context, file) }
+                }
+                result.onSuccess { location ->
+                    exportedInstallLocation = location
+                    installerFallbackRequired = true
+                    updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
+                }.onFailure { error ->
+                    updateBusy = false
+                    updateStatus = "公共 Download 写入失败（${error.javaClass.simpleName}），改用系统文件选择器…"
+                    launchDocumentExport(file)
+                }
+                if (result.isSuccess) updateBusy = false
+            } finally {
                 updateBusy = false
-                updateStatus = "公共 Download 写入失败（${error.javaClass.simpleName}），改用系统文件选择器…"
-                launchDocumentExport(file)
             }
-            if (result.isSuccess) updateBusy = false
         }
     }
 
@@ -1888,18 +1900,22 @@ private fun SettingsScreen(
             updateBusy = true
             updateStatus = "正在将已校验 APK 导出到公共 Download…"
             scope.launch {
-                val result = runCatchingNonCancellation {
-                    withContext(Dispatchers.IO) { AppUpdateManager.exportToDownloads(context, file) }
-                }
-                result.onSuccess { location ->
-                    exportedInstallLocation = location
-                    installerFallbackRequired = true
-                    updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
+                try {
+                    val result = runCatchingNonCancellation {
+                        withContext(Dispatchers.IO) { AppUpdateManager.exportToDownloads(context, file) }
+                    }
+                    result.onSuccess { location ->
+                        exportedInstallLocation = location
+                        installerFallbackRequired = true
+                        updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
+                        updateBusy = false
+                    }.onFailure { error ->
+                        updateBusy = false
+                        updateStatus = "公共 Download 导出失败（${error.javaClass.simpleName}），正在改用系统文件选择器…"
+                        launchDocumentExport(file)
+                    }
+                } finally {
                     updateBusy = false
-                }.onFailure { error ->
-                    updateBusy = false
-                    updateStatus = "公共 Download 导出失败（${error.javaClass.simpleName}），正在改用系统文件选择器…"
-                    launchDocumentExport(file)
                 }
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
@@ -1923,32 +1939,36 @@ private fun SettingsScreen(
         updateBusy = true
         updateStatus = "正在查询 GitHub 最新正式版…"
         scope.launch {
-            val currentDownloadedUpdate = downloadedUpdate
-            val result = runCatchingNonCancellation {
-                withContext(Dispatchers.IO) {
-                    val info = AppUpdateManager.checkLatest(context, BuildConfig.VERSION_NAME)
-                    val retainedApk = currentDownloadedUpdate ?: AppUpdateManager.loadVerifiedUpdateApk(context)
-                    info to retainedApk
+            try {
+                val currentDownloadedUpdate = downloadedUpdate
+                val result = runCatchingNonCancellation {
+                    withContext(Dispatchers.IO) {
+                        val info = AppUpdateManager.checkLatest(context, BuildConfig.VERSION_NAME)
+                        val retainedApk = currentDownloadedUpdate ?: AppUpdateManager.loadVerifiedUpdateApk(context)
+                        info to retainedApk
+                    }
                 }
+                result.onSuccess { (info, retainedApk) ->
+                    updateInfo = info.takeIf { it.updateAvailable }
+                    downloadedUpdate = retainedApk?.takeIf {
+                        info.updateAvailable && it.name == "hongguoTV-next-v${info.version}-universal-release-signed.apk"
+                    }
+                    installerFallbackRequired = downloadedUpdate != null && AppUpdateManager.isFallbackRequired(context)
+                    exportedInstallLocation = null
+                    updateProgress = if (downloadedUpdate != null) 100 else 0
+                    updateStatus = when {
+                        !info.updateAvailable -> "当前已是最新正式版 v${BuildConfig.VERSION_NAME}"
+                        downloadedUpdate != null -> "发现新版本 v${info.version}；之前已下载的安装包已复核 SHA-256，可直接安装或导出"
+                        else -> "发现新版本 v${info.version}；查看下方更新操作"
+                    }
+                }.onFailure { error ->
+                    updateInfo = null
+                    updateStatus = "检查失败：${error.message ?: error.javaClass.simpleName}"
+                }
+                updateBusy = false
+            } finally {
+                updateBusy = false
             }
-            result.onSuccess { (info, retainedApk) ->
-                updateInfo = info.takeIf { it.updateAvailable }
-                downloadedUpdate = retainedApk?.takeIf {
-                    info.updateAvailable && it.name == "hongguoTV-next-v${info.version}-universal-release-signed.apk"
-                }
-                installerFallbackRequired = downloadedUpdate != null && AppUpdateManager.isFallbackRequired(context)
-                exportedInstallLocation = null
-                updateProgress = if (downloadedUpdate != null) 100 else 0
-                updateStatus = when {
-                    !info.updateAvailable -> "当前已是最新正式版 v${BuildConfig.VERSION_NAME}"
-                    downloadedUpdate != null -> "发现新版本 v${info.version}；之前已下载的安装包已复核 SHA-256，可直接安装或导出"
-                    else -> "发现新版本 v${info.version}；查看下方更新操作"
-                }
-            }.onFailure { error ->
-                updateInfo = null
-                updateStatus = "检查失败：${error.message ?: error.javaClass.simpleName}"
-            }
-            updateBusy = false
         }
     }
 
@@ -1960,36 +1980,40 @@ private fun SettingsScreen(
         updateStatus = "准备下载 v${info.version}…"
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
         scope.launch {
-            val result: Result<File> = try {
-                Result.success(
-                    runInterruptible(Dispatchers.IO) {
-                        AppUpdateManager.downloadAndVerify(context, info) { progress ->
-                            scope.launch {
-                                if (!finished.get()) {
-                                    updateProgress = progress
-                                    updateStatus = "正在下载 v${info.version} · $progress%"
+            try {
+                val result: Result<File> = try {
+                    Result.success(
+                        runInterruptible(Dispatchers.IO) {
+                            AppUpdateManager.downloadAndVerify(context, info) { progress ->
+                                scope.launch {
+                                    if (!finished.get()) {
+                                        updateProgress = progress
+                                        updateStatus = "正在下载 v${info.version} · $progress%"
+                                    }
                                 }
                             }
-                        }
-                    },
-                )
-            } catch (e: CancellationException) {
+                        },
+                    )
+                } catch (e: CancellationException) {
+                    finished.set(true)
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
                 finished.set(true)
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
+                result.onSuccess { file ->
+                    downloadedUpdate = file
+                    installerFallbackRequired = AppUpdateManager.isFallbackRequired(context)
+                    exportedInstallLocation = null
+                    updateProgress = 100
+                    updateStatus = "下载完成，SHA-256 校验通过；将按系统兼容顺序启动安装器"
+                }.onFailure { error ->
+                    updateStatus = "下载失败：${error.message ?: error.javaClass.simpleName}"
+                }
+                updateBusy = false
+            } finally {
+                updateBusy = false
             }
-            finished.set(true)
-            result.onSuccess { file ->
-                downloadedUpdate = file
-                installerFallbackRequired = AppUpdateManager.isFallbackRequired(context)
-                exportedInstallLocation = null
-                updateProgress = 100
-                updateStatus = "下载完成，SHA-256 校验通过；将按系统兼容顺序启动安装器"
-            }.onFailure { error ->
-                updateStatus = "下载失败：${error.message ?: error.javaClass.simpleName}"
-            }
-            updateBusy = false
         }
     }
 
@@ -1999,29 +2023,33 @@ private fun SettingsScreen(
         updateBusy = true
         updateStatus = "正在准备系统安装入口…"
         scope.launch {
-            val result = runCatchingNonCancellation {
-                withContext(Dispatchers.IO) {
-                    AppUpdateManager.startInstaller(context.applicationContext, file)
-                }
-            }
-            result.onSuccess { launchResult ->
-                updateStatus = when (launchResult) {
-                    UpdateInstallResult.INSTALLER_OPENED ->
-                        "已提交系统安装界面；请在电视上核对应用并确认安装"
-                    UpdateInstallResult.INSTALL_PERMISSION_SETTINGS_OPENED ->
-                        "已打开本应用的未知来源安装授权；允许后返回设置，再点击安装更新"
-                    UpdateInstallResult.SESSION_SUBMITTED ->
-                        "已提交 PackageInstaller 安装会话，等待系统确认或状态回调；若 60 秒内没有回调，将提供导出安装包"
-                    UpdateInstallResult.FALLBACK_REQUIRED -> {
-                        installerFallbackRequired = true
-                        "系统安装入口均未成功；已保留 SHA-256 校验通过的 APK，请使用下方导出功能"
+            try {
+                val result = runCatchingNonCancellation {
+                    withContext(Dispatchers.IO) {
+                        AppUpdateManager.startInstaller(context.applicationContext, file)
                     }
                 }
-            }.onFailure { error ->
-                installerFallbackRequired = true
-                updateStatus = "无法启动系统安装器：${error.message ?: error.javaClass.simpleName}；已保留可导出的校验通过 APK"
+                result.onSuccess { launchResult ->
+                    updateStatus = when (launchResult) {
+                        UpdateInstallResult.INSTALLER_OPENED ->
+                            "已提交系统安装界面；请在电视上核对应用并确认安装"
+                        UpdateInstallResult.INSTALL_PERMISSION_SETTINGS_OPENED ->
+                            "已打开本应用的未知来源安装授权；允许后返回设置，再点击安装更新"
+                        UpdateInstallResult.SESSION_SUBMITTED ->
+                            "已提交 PackageInstaller 安装会话，等待系统确认或状态回调；若 60 秒内没有回调，将提供导出安装包"
+                        UpdateInstallResult.FALLBACK_REQUIRED -> {
+                            installerFallbackRequired = true
+                            "系统安装入口均未成功；已保留 SHA-256 校验通过的 APK，请使用下方导出功能"
+                        }
+                    }
+                }.onFailure { error ->
+                    installerFallbackRequired = true
+                    updateStatus = "无法启动系统安装器：${error.message ?: error.javaClass.simpleName}；已保留可导出的校验通过 APK"
+                }
+                updateBusy = false
+            } finally {
+                updateBusy = false
             }
-            updateBusy = false
         }
     }
 
