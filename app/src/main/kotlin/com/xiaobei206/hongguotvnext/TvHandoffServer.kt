@@ -576,6 +576,7 @@ class TvHandoffServer(context: Context) {
                             false,
                             "已忽略重复的接力任务",
                             deviceId,
+                            state = "duplicate",
                             displayName = displayName,
                         ),
                     )
@@ -674,7 +675,7 @@ class TvHandoffServer(context: Context) {
                 }
                 val query = decodeUrlForm(uri.rawQuery.orEmpty())
                 if (parts[0] == "GET" && uri.rawPath == "/api/v1/tv/device-info") {
-                    transferId = query["transferId"].orEmpty()
+                    transferId = sanitizeHandoffTransferId(query["transferId"].orEmpty())
                     val ready = enabled && foreground && listener != null
                     val info = JSONObject()
                         .put("protocol", PROTOCOL_VERSION)
