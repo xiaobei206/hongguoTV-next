@@ -498,7 +498,7 @@ class MainActivity : ComponentActivity() {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val transferFp = DebugCenter.shortFingerprint(request.transferId)
         runOnUiThread {
-            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || !handoffEnabled) {
                 DebugCenter.record(DebugCategory.APP_DATA, "接力执行: aborted reason=activity_not_started transfer_fp=$transferFp")
                 reply(
                     TvHandoffReply(
@@ -1859,6 +1859,7 @@ private fun SettingsScreen(
         updateBusy = true
         updateStatus = "正在导出已校验 APK 到公共 Download…"
         scope.launch {
+            var handedOff = false
             try {
                 val result = runCatchingNonCancellation {
                     withContext(Dispatchers.IO) { AppUpdateManager.exportToLegacyDownloads(context, file) }
@@ -1869,12 +1870,12 @@ private fun SettingsScreen(
                     updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
                 }.onFailure { error ->
                     updateBusy = false
+                    handedOff = true
                     updateStatus = "公共 Download 写入失败（${error.javaClass.simpleName}），改用系统文件选择器…"
                     launchDocumentExport(file)
                 }
-                if (result.isSuccess) updateBusy = false
             } finally {
-                updateBusy = false
+                if (!handedOff) updateBusy = false
             }
         }
     }
@@ -1900,6 +1901,7 @@ private fun SettingsScreen(
             updateBusy = true
             updateStatus = "正在将已校验 APK 导出到公共 Download…"
             scope.launch {
+                var handedOff = false
                 try {
                     val result = runCatchingNonCancellation {
                         withContext(Dispatchers.IO) { AppUpdateManager.exportToDownloads(context, file) }
@@ -1908,14 +1910,14 @@ private fun SettingsScreen(
                         exportedInstallLocation = location
                         installerFallbackRequired = true
                         updateStatus = "已导出到 $location；若电视自带文件管理器隐藏 APK，请尝试电视卫士、可信文件管理器或局域网 ADB"
-                        updateBusy = false
                     }.onFailure { error ->
                         updateBusy = false
+                        handedOff = true
                         updateStatus = "公共 Download 导出失败（${error.javaClass.simpleName}），正在改用系统文件选择器…"
                         launchDocumentExport(file)
                     }
                 } finally {
-                    updateBusy = false
+                    if (!handedOff) updateBusy = false
                 }
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
