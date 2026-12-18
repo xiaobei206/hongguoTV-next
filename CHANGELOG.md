@@ -1,3 +1,15 @@
+## v0.1.69 — Range EOF、CENC 与生命周期边界加固
+
+- **播放 P0**：未知总长度 MP4 的定长 Range 请求遇到真实 EOF 时正常结束，不再因长度未知误报“视频下载中断”；Content-Range 使用预编译正则。
+- **CENC 输入边界**：拒绝 subsample 清/密文区段总长超过样本以及首条 stsc 不从 chunk 1 开始的表，并补充畸形 MP4 回归测试。
+- **Feed 与持久化**：旧加载协程不能清空新加载任务状态；刷新正确设置 started；JSONFile 对 Android 6 替换 rename 失败增加保留旧文件的备份回退。
+- **封面和接力**：UI_HIDDEN 不再误清封面缓存；按当前占用量响应内存压力，清理过期临时封面；TCP 行读取缓冲化、保留 IPv6 link-local scope、修复空 TXT 机型回填与重复接力状态，并限制网页 device-info transferId。
+- **生命周期与更新**：诊断发送防连点、接力自检 busy 状态使用 finally、匿名设备重置移到模型 scope；更新取消不记为网络故障，新建安装器会话前清理旧挂起会话。
+- **设置/UI 与预热**：传播 CancellationException、移除无用 FocusRequester/DisposableEffect、季卡滚动边界使用 derivedStateOf，清晰度偏好变更后按需恢复预热。
+- **OpenHongGuo 回归**：SDK 补丁新增畸形 gzip 的非 2xx 响应测试，确认 HTTP 429 保持 ErrRateLimited / APIError 分类并不泄露 URL query。
+
+保留 Android 6 / API 23、单 ExoPlayer、纯 RAM 缓存、华为 NYHS-360A 定向播放和现有网页直连接力协议。CI 不替代真实电视的 EOF 连续播放、接力与更新安装实机验收。
+
 ## 0.1.68 — CF 网页直连接力接收
 
 - 增加与手机 TCP 接力并行的本地 HTTP 表单接收端（38764），支持只读 device_info_ack 与真实 play_ack；网页端只传播放元数据，电视自行解析播放。
