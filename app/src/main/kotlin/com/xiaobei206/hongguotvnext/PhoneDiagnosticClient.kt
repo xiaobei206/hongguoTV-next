@@ -207,11 +207,11 @@ object PhoneDiagnosticClient {
             queuedOrResolving.remove(name)
             decrementPending(pendingResolves)
             resolveSignal.release()
-            if (!preferredResolved) pumpNextResolveLocked()
+            if (acceptingServices && !preferredResolved) pumpNextResolveLocked()
         }
 
         pumpNextResolveLocked = {
-            while (!preferredResolved && !resolveInFlight && resolveQueue.isNotEmpty()) {
+            while (acceptingServices && !preferredResolved && !resolveInFlight && resolveQueue.isNotEmpty()) {
                 val next = resolveQueue.removeFirst()
                 if (!discoveredNames.contains(next.serviceName)) {
                     queuedOrResolving.remove(next.serviceName)
@@ -387,7 +387,7 @@ object PhoneDiagnosticClient {
         } finally {
             synchronized(resolveLock) {
                 acceptingServices = false
-                if (stoppedEarly && resolveQueue.isNotEmpty()) {
+                if (resolveQueue.isNotEmpty()) {
                     val abandoned = resolveQueue.size
                     resolveQueue.clear()
                     repeat(abandoned) {

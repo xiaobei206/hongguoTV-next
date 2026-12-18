@@ -433,33 +433,42 @@ class CencTest {
             assertArrayEquals("round $round: pieces differ from the whole", whole, pieces)
         }
     }
-}
 
-// MARK: - Helpers
-
-private fun encrypt(plain: ByteArray, iv: ByteArray, subs: List<Pair<Int, Int>>, key: ByteArray): ByteArray {
-    // The encrypted ranges, as one CTR stream.
-    val ranges = if (subs.isEmpty()) {
-        listOf(0 until plain.size)
-    } else {
-        var pos = 0
-        subs.map { (c, e) ->
-            pos += c
-            (pos until pos + e).also { pos += e }
+    @Test
+    fun rejectsSubsampleRangesThatExceedTheSampleSize() {
+        val sample = TestFile(Info.SENC_SUBSAMPLES)
+        val malformed = sample.file.copyOf()
+        val marker = "senc".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("senc box not found")
+        // Box type offset + 20 is the first sample's subsample count; +22 is its clear-byte count.
+        malformed[boxTypeAt + 22] = 0xff.toByte()
+        malformed[boxTypeAt + 23] = 0xff.toByte()
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
         }
     }
-    val stream = cat(ranges.map { plain.copyOfRange(it.first, it.last + 1) })
-    val cipher = Cipher.getInstance("AES/CTR/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv + ByteArray(8)))
-    val enc = cipher.doFinal(stream)
-    val out = plain.copyOf()
-    var at = 0
-    for (r in ranges) {
-        val len = r.last + 1 - r.first
-        System.arraycopy(enc, at, out, r.first, len)
-        at += len
+
+    @Test
+    fun rejectsStscTableWhoseFirstEntryDoesNotStartAtChunkOne() {
+        val sample = TestFile(Info.SENC)
+        val malformed = sample.file.copyOf()
+        val marker = "stsc".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("stsc box not found")
+        malformed[boxTypeAt + 15] = 2
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
     }
-    return out
 }
 
 private fun cat(parts: List<ByteArray>): ByteArray {
@@ -492,4 +501,32 @@ class SplitMix(seed: Long) {
         z = (z xor (z shr 27)) * 0x94d049bb133111ebuL
         return z xor (z shr 31)
     }
+
+}
+
+// MARK: - Helpers
+
+private fun encrypt(plain: ByteArray, iv: ByteArray, subs: List<Pair<Int, Int>>, key: ByteArray): ByteArray {
+    // The encrypted ranges, as one CTR stream.
+    val ranges = if (subs.isEmpty()) {
+        listOf(0 until plain.size)
+    } else {
+        var pos = 0
+        subs.map { (c, e) ->
+            pos += c
+            (pos until pos + e).also { pos += e }
+        }
+    }
+    val stream = cat(ranges.map { plain.copyOfRange(it.first, it.last + 1) })
+    val cipher = Cipher.getInstance("AES/CTR/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv + ByteArray(8)))
+    val enc = cipher.doFinal(stream)
+    val out = plain.copyOf()
+    var at = 0
+    for (r in ranges) {
+        val len = r.last + 1 - r.first
+        System.arraycopy(enc, at, out, r.first, len)
+        at += len
+    }
+    return out
 }

@@ -279,13 +279,18 @@ internal fun clampStreamSourceIndex(index: Int, sourceCount: Int): Int? =
     if (sourceCount <= 0) null else index.coerceIn(0, sourceCount - 1)
 
 /** The file's size, from the response to a range request, or to a request for the whole file. */
+private val contentRangeRegex = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""")
+
 internal fun totalSize(headers: Map<String, List<String>>): Long? {
     val contentRange = headers.entries
         .firstOrNull { entry -> entry.key?.equals("Content-Range", ignoreCase = true) == true }
         ?.value?.firstOrNull()?.trim() ?: return null
-    val match = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""").matchEntire(contentRange) ?: return null
+    val match = contentRangeRegex.matchEntire(contentRange) ?: return null
     return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
 }
+
+/** Unknown total length means upstream EOF is valid, even for a bounded player Range request. */
+internal fun shouldRetryUnexpectedEof(fileSize: Long?): Boolean = fileSize != null
 
 /**
  * CencDataSource reads an episode registered with [StreamRegistry]: each
@@ -366,7 +371,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 continue
             }
             if (n == C.RESULT_END_OF_INPUT) {
-                if (fileSize == null && spec?.length == C.LENGTH_UNSET.toLong()) return C.RESULT_END_OF_INPUT
+                if (!shouldRetryUnexpectedEof(fileSize)) return C.RESULT_END_OF_INPUT
                 if (!again()) throw IOException("视频下载中断")
                 connect()
                 continue

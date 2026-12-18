@@ -1272,3 +1272,56 @@ for path in ("sdk/mini_reel.go", "sdk/mini_reel_route_test.go", "internal/media/
     subprocess.run(["gofmt", "-w", str(ROOT / path)], check=True)
 
 print("Applied TV Next MiniReel recovery parity: empty HTTP 2xx and business code 110001 refresh the independent playback identity; shared catalog identity and VLC pipe regression policy remain unchanged.")
+
+
+# Regress malformed compressed non-2xx bodies: HTTP status remains authoritative.
+anonymous_decode_test = ROOT / "sdk/anonymous_decode_test.go"
+if not anonymous_decode_test.exists():
+    anonymous_decode_test.write_text("""package sdk
+
+import (
+    "errors"
+    "strings"
+    "testing"
+)
+
+func TestReadAnonymousClassifiesMalformedCompressedNon2xx(t *testing.T) {
+    for _, tc := range []struct {
+        name string
+        status int
+        want error
+    }{
+        {name: "rate_limited", status: 429, want: ErrRateLimited},
+        {name: "other_http_error", status: 503, want: nil},
+    } {
+        t.Run(tc.name, func(t *testing.T) {
+            response := &Response{
+                StatusCode: tc.status,
+                Headers: map[string]string{
+                    "Content-Encoding": "gzip",
+                    "Content-Type": "application/json",
+                },
+                Body: []byte("not a gzip stream"),
+            }
+            _, err := readAnonymous(response, "GET", "https://api.example.invalid/v1/resource?token=secret")
+            if err == nil {
+                t.Fatal("expected typed HTTP error")
+            }
+            var apiErr *APIError
+            if !errors.As(err, &apiErr) {
+                t.Fatalf("error type = %T, want *APIError: %v", err, err)
+            }
+            if apiErr.HTTPStatus != tc.status {
+                t.Fatalf("HTTPStatus = %d, want %d", apiErr.HTTPStatus, tc.status)
+            }
+            if tc.want != nil && !errors.Is(err, tc.want) {
+                t.Fatalf("error = %v, want errors.Is(_, %v)", err, tc.want)
+            }
+            if strings.Contains(apiErr.Path, "secret") {
+                t.Fatalf("request query leaked into error path: %q", apiErr.Path)
+            }
+        })
+    }
+}
+""", encoding="utf-8")
+subprocess.run(["gofmt", "-w", str(anonymous_decode_test)], check=True)

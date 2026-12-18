@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -92,29 +93,34 @@ class Feed(
         loading = true
         started = true
         val cursor = if (stale) "" else this.cursor
-        loadJob = scope.launch {
+        lateinit var currentJob: Job
+        currentJob = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val p = fetch(cursor)
-                loading = false
+                if (loadJob !== currentJob) return@launch
                 error = null
                 tries = 0
                 add(p)
                 onPage?.invoke(p)
             } catch (e: CancellationException) {
-                loading = false
-                if (cards.isEmpty() && !wasStarted) started = false
+                if (loadJob === currentJob && cards.isEmpty() && !wasStarted) started = false
                 throw e
             } catch (e: Exception) {
-                loading = false
-                error = e
-                errorAt = System.nanoTime()
-                debugLog { "feed: $e" }
-                scheduleRetry()
+                if (loadJob === currentJob) {
+                    error = e
+                    errorAt = System.nanoTime()
+                    debugLog { "feed: $e" }
+                    scheduleRetry()
+                }
             } finally {
-                loading = false
-                loadJob = null
+                if (loadJob === currentJob) {
+                    loading = false
+                    loadJob = null
+                }
             }
         }
+        loadJob = currentJob
+        currentJob.start()
     }
 
     /**
@@ -146,6 +152,7 @@ class Feed(
         retryJob?.cancel()
         retryJob = null
         loading = false
+        if (cards.isEmpty()) started = false
         retrying = false
     }
 
@@ -173,7 +180,9 @@ class Feed(
         val fetch = fetch ?: return
         if (loading) return
         cancelScheduledRetry()
+        val wasStarted = started
         loading = true
+        started = true
         try {
             val p = fetch("")
             val had = cards.isNotEmpty()
@@ -197,6 +206,7 @@ class Feed(
             }
             onPage?.invoke(p)
         } catch (e: CancellationException) {
+            if (cards.isEmpty() && !wasStarted) started = false
             throw e
         } catch (e: Exception) {
             error = e

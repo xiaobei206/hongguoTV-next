@@ -132,6 +132,15 @@ private val TvFocusBorder = Color(0xFFFFF3DD)
 private val TvText = Color(0xFFF4F1E9)
 private val TvMuted = Color(0xFFA7B0BA)
 
+private inline fun <T> runCatchingNonCancellation(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+
 /**
  * Expands a scroll container's own clipping viewport while preserving the size reported to its
  * parent. Pair it with equal inner content padding so first/last focused items can draw past the
@@ -1175,14 +1184,13 @@ private fun CatalogCardView(
     onClick: () -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
-    val requester = remember(card.id) { FocusRequester() }
     val bitmap by produceState(
         initialValue = if (covers != null) covers.cached(card.cover) else null,
         key1 = covers,
         key2 = card.cover
     ) {
         if (covers != null && card.cover.isNotBlank()) {
-            value = runCatching { covers.image(card.cover) }.getOrNull()
+            value = runCatchingNonCancellation { covers.image(card.cover) }.getOrNull()
         }
     }
 
@@ -1190,7 +1198,6 @@ private fun CatalogCardView(
         modifier = Modifier.fillMaxWidth()
             .zIndex(if (focused) 1f else 0f)
             .onFocusChanged { focused = it.isFocused }
-            .focusRequester(requester)
             .clickable(onClick = onClick)
             .focusable()
     ) {
@@ -1271,9 +1278,6 @@ private fun CatalogCardView(
             }
         }
     }
-    DisposableEffect(card.id) {
-        onDispose { /* Poster work is URL-deduplicated and belongs to the cache. */ }
-    }
 }
 
 @Composable
@@ -1291,7 +1295,7 @@ private fun DetailScreen(
     val title = series?.title ?: model.history.get(seriesId)?.title?.ifBlank { null } ?: "影视详情"
     val cover = series?.coverUrl.orEmpty().ifBlank { model.history.get(seriesId)?.cover.orEmpty() }
     val bitmap by produceState(initialValue = covers.cached(cover), key1 = cover) {
-        if (cover.isNotBlank()) value = runCatching { covers.image(cover) }.getOrNull()
+        if (cover.isNotBlank()) value = runCatchingNonCancellation { covers.image(cover) }.getOrNull()
     }
     var focusedEpisode by rememberSaveable(seriesId) { mutableIntStateOf(-1) }
     val continueFocusRequester = remember(seriesId) { FocusRequester() }
@@ -1393,7 +1397,12 @@ private fun DetailScreen(
                 // currently visible window, not only the first/last item in the full data set:
                 // any card at the right viewport edge must grow inward when focus scrolls it in.
                 val seasonRowState = rememberLazyListState()
-                val visibleSeasonIndices = seasonRowState.layoutInfo.visibleItemsInfo.map { it.index }
+                val visibleSeasonEdges by remember(seasonRowState) {
+                    androidx.compose.runtime.derivedStateOf {
+                        val visible = seasonRowState.layoutInfo.visibleItemsInfo
+                        visible.firstOrNull()?.index to visible.lastOrNull()?.index
+                    }
+                }
                 LazyRow(
                     state = seasonRowState,
                     modifier = Modifier.fillMaxWidth(),
@@ -1402,9 +1411,9 @@ private fun DetailScreen(
                 ) {
                     itemsIndexed(seasons, key = { _, season -> season.seriesId }) { index, season ->
                         val selected = season.seriesId == seriesId
-                        val focusTransformOrigin = when {
-                            index == visibleSeasonIndices.firstOrNull() -> TransformOrigin(0f, 0.5f)
-                            index == visibleSeasonIndices.lastOrNull() -> TransformOrigin(1f, 0.5f)
+                        val focusTransformOrigin = when (index) {
+                            visibleSeasonEdges.first -> TransformOrigin(0f, 0.5f)
+                            visibleSeasonEdges.second -> TransformOrigin(1f, 0.5f)
                             else -> TransformOrigin(0.5f, 0.5f)
                         }
                         var focused by remember(season.seriesId) { mutableStateOf(false) }
@@ -1758,7 +1767,7 @@ private fun SettingsScreen(
         } else if (file != null) {
             updateBusy = true
             scope.launch {
-                val result = runCatching {
+                val result = runCatchingNonCancellation {
                     withContext(Dispatchers.IO) {
                         AppUpdateManager.copyToDocumentUri(context, file, destination)
                     }
@@ -1768,7 +1777,7 @@ private fun SettingsScreen(
                     installerFallbackRequired = true
                     updateStatus = "安装包已导出到系统文件选择器指定的位置；可通过电视卫士、可信文件管理器或局域网 ADB 覆盖安装"
                 }.onFailure { error ->
-                    val fallback = runCatching {
+                    val fallback = runCatchingNonCancellation {
                         withContext(Dispatchers.IO) {
                             AppUpdateManager.copyToExternalCache(context, file)
                         }
@@ -1815,7 +1824,7 @@ private fun SettingsScreen(
         if (updateBusy) return
         updateBusy = true
         scope.launch {
-            val result = runCatching {
+            val result = runCatchingNonCancellation {
                 withContext(Dispatchers.IO) { AppUpdateManager.copyToExternalCache(context, file) }
             }
             result.onSuccess { location ->
@@ -1842,7 +1851,7 @@ private fun SettingsScreen(
         updateBusy = true
         updateStatus = "正在导出已校验 APK 到公共 Download…"
         scope.launch {
-            val result = runCatching {
+            val result = runCatchingNonCancellation {
                 withContext(Dispatchers.IO) { AppUpdateManager.exportToLegacyDownloads(context, file) }
             }
             result.onSuccess { location ->
@@ -1879,7 +1888,7 @@ private fun SettingsScreen(
             updateBusy = true
             updateStatus = "正在将已校验 APK 导出到公共 Download…"
             scope.launch {
-                val result = runCatching {
+                val result = runCatchingNonCancellation {
                     withContext(Dispatchers.IO) { AppUpdateManager.exportToDownloads(context, file) }
                 }
                 result.onSuccess { location ->
@@ -1915,7 +1924,7 @@ private fun SettingsScreen(
         updateStatus = "正在查询 GitHub 最新正式版…"
         scope.launch {
             val currentDownloadedUpdate = downloadedUpdate
-            val result = runCatching {
+            val result = runCatchingNonCancellation {
                 withContext(Dispatchers.IO) {
                     val info = AppUpdateManager.checkLatest(context, BuildConfig.VERSION_NAME)
                     val retainedApk = currentDownloadedUpdate ?: AppUpdateManager.loadVerifiedUpdateApk(context)
@@ -1990,7 +1999,7 @@ private fun SettingsScreen(
         updateBusy = true
         updateStatus = "正在准备系统安装入口…"
         scope.launch {
-            val result = runCatching {
+            val result = runCatchingNonCancellation {
                 withContext(Dispatchers.IO) {
                     AppUpdateManager.startInstaller(context.applicationContext, file)
                 }

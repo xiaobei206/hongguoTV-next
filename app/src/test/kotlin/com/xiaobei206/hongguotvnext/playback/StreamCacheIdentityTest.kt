@@ -1,7 +1,9 @@
 package com.xiaobei206.hongguotvnext.playback
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -68,5 +70,11 @@ class StreamCacheIdentityTest {
                 "https://cdn.example/episode.mp4?token=secret&quality=1080&language=zh&signature=rotating",
             ),
         )
+    }
+
+@Test
+    fun unknownLengthRangeEndOfInputIsNotRetriedAsInterruption() {
+        assertFalse(shouldRetryUnexpectedEof(null))
+        assertTrue(shouldRetryUnexpectedEof(123_456L))
     }
 }

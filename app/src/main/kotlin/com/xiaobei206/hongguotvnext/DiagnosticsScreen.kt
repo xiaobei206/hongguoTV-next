@@ -116,6 +116,7 @@ fun DiagnosticsScreen(
     var codecCapabilitySummary by remember { mutableStateOf(DiagnosticSessionCache.codecCapabilitySummary) }
     var handoffSelfCheckSummary by remember { mutableStateOf(DiagnosticSessionCache.handoffSelfCheckSummary) }
     var handoffCheckBusy by remember { mutableStateOf(false) }
+    var sendingReport by remember { mutableStateOf(false) }
     var resetStatus by remember { mutableStateOf("尚未手动更换匿名设备") }
     var clearConfirmOpen by remember { mutableStateOf(false) }
     var resetConfirmOpen by remember { mutableStateOf(false) }
@@ -191,10 +192,13 @@ fun DiagnosticsScreen(
     }
 
     fun sendReport() {
+        if (sendingReport) return
         val snapshot = buildSnapshot()
         val selected = enabledCategories.toSet()
         scope.launch {
-            transferState = "正在整理报告并搜索开心果手机…"
+            sendingReport = true
+            try {
+                transferState = "正在整理报告并搜索开心果手机…"
             val result = try {
                 Result.success(
                     run {
@@ -227,7 +231,10 @@ fun DiagnosticsScreen(
                 },
                 { "发送失败：${it.message ?: it.javaClass.simpleName}" },
             )
-            refreshLogs()
+                refreshLogs()
+            } finally {
+                sendingReport = false
+            }
         }
     }
 
@@ -258,8 +265,9 @@ fun DiagnosticsScreen(
         if (handoffCheckBusy) return
         scope.launch {
             handoffCheckBusy = true
-            transferState = "正在执行接力与局域网自检（扫描约 4 秒，随后探测 TCP）…"
-            val result = try {
+            try {
+                transferState = "正在执行接力与局域网自检（扫描约 4 秒，随后探测 TCP）…"
+                val result = try {
                 HandoffSelfCheck.run(context, handoffServer)
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -269,8 +277,10 @@ fun DiagnosticsScreen(
             handoffSelfCheckSummary = result
             DiagnosticSessionCache.handoffSelfCheckSummary = result
             transferState = "接力自检完成；复制/发送报告时会自动附带完整结果"
-            handoffCheckBusy = false
-            refreshLogs()
+                refreshLogs()
+            } finally {
+                handoffCheckBusy = false
+            }
         }
     }
 
@@ -542,7 +552,8 @@ fun DiagnosticsScreen(
             DiagnosticActionButton(label = "复制报告", onClick = ::copyReport,
                 modifier = Modifier.widthIn(min = 96.dp))
             DiagnosticActionButton(label = "发送到开心果手机", onClick = ::sendReport,
-                modifier = Modifier.widthIn(min = 148.dp), primary = true, fontWeight = FontWeight.Bold)
+                modifier = Modifier.widthIn(min = 148.dp), enabled = !sendingReport,
+                primary = true, fontWeight = FontWeight.Bold)
             DiagnosticActionButton(label = "返回", onClick = onBack, modifier = Modifier.widthIn(min = 72.dp))
         }
     }
@@ -584,32 +595,39 @@ fun DiagnosticsScreen(
                     label = if (resetInProgress) "正在更换…" else "确认更换",
                     enabled = !resetInProgress,
                     onClick = {
-                        if (!resetInProgress) scope.launch {
+                        if (!resetInProgress) {
+                            val targetModel = model
+                            val appCtx = context.applicationContext
                             resetInProgress = true
-                            DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：开始")
+                            (targetModel?.scope ?: scope).launch {
+                                try {
+                                    DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：开始")
                             val result = try {
-                                Result.success(model?.catalog?.resetDevice() ?: error("SDK 尚未初始化"))
+                                Result.success(targetModel?.catalog?.resetDevice() ?: error("SDK 尚未初始化"))
                             } catch (cancel: CancellationException) {
                                 throw cancel
                             } catch (error: Exception) {
                                 Result.failure(error)
                             }
-                            if (result.isSuccess) model?.player?.invalidateAfterDeviceReset()
+                            if (result.isSuccess) targetModel?.player?.invalidateAfterDeviceReset()
                             if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) SdkDiagnostics.recordManualReset(result.isSuccess)
                             resetStatus = result.fold(
                                 { "更换成功 · ${java.time.Instant.now()}" },
                                 { "更换失败 · ${it.message ?: it.javaClass.simpleName}" },
                             )
                             DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：$resetStatus")
-                            resetInProgress = false
-                            resetConfirmOpen = false
                             val toastMessage = if (result.isSuccess) {
                                 "匿名设备更换成功"
                             } else {
                                 val reason = result.exceptionOrNull()?.message
                                 if (reason.isNullOrBlank()) "更换失败：未知错误" else "更换失败：$reason"
                             }
-                            Toast.makeText(context, toastMessage, Toast.LENGTH_LONG).show()
+                            Toast.makeText(appCtx, toastMessage, Toast.LENGTH_LONG).show()
+                                } finally {
+                                    resetInProgress = false
+                                    resetConfirmOpen = false
+                                }
+                            }
                         }
                     },
                     modifier = Modifier.widthIn(min = 92.dp),

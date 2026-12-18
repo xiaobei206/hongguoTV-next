@@ -36,10 +36,14 @@ class JSONFile<T : Any>(
      * Reads the value; null when the file is missing or unreadable, so the
      * app opens clean rather than refusing to open.
      */
-    fun load(): T? = try {
-        decode(file.readText())
-    } catch (e: Exception) {
-        null
+    fun load(): T? {
+        fun read(candidate: File): T? = try {
+            decode(candidate.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+        read(file)?.let { return it }
+        return read(File(file.parentFile, file.name + ".bak"))
     }
 
     /** Saves the value. A snapshot still waiting to be written is dropped: only the latest matters. */
@@ -58,21 +62,35 @@ class JSONFile<T : Any>(
     }
 
     private fun write(x: T) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        val backup = File(file.parentFile, file.name + ".bak")
         try {
-            val text = encode(x)
             file.parentFile?.mkdirs()
-            // Written beside the file and moved over it, so a crash halfway
-            // through cannot leave half a file behind.
-            val tmp = File(file.parentFile, file.name + ".tmp")
+            // Restore a previous file if a crash occurred between backup and replacement.
+            if (!file.exists() && backup.exists()) backup.renameTo(file)
+            val text = encode(x)
             FileOutputStream(tmp).use { out ->
-                out.write(text.toByteArray())
+                out.write(text.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
-            // The temporary file is in the same directory: on Android/Linux this uses
-            // POSIX rename, atomically replacing the destination on the same filesystem.
-            // File.renameTo also remains executable in the JVM persistence tests.
-            if (!tmp.renameTo(file)) throw IOException("无法原子替换 ${file.name}")
+            if (!tmp.renameTo(file)) {
+                val hadOriginal = file.exists()
+                if (backup.exists() && !backup.delete()) {
+                    throw IOException("无法清理旧备份 ${backup.name}")
+                }
+                if (hadOriginal && !file.renameTo(backup)) {
+                    throw IOException("无法备份旧文件 ${file.name}")
+                }
+                if (!tmp.renameTo(file)) {
+                    if (hadOriginal && backup.exists()) backup.renameTo(file)
+                    throw IOException("无法替换 ${file.name}")
+                }
+                if (hadOriginal) backup.delete()
+            } else if (backup.exists()) {
+                backup.delete()
+            }
         } catch (e: Exception) {
+            runCatching { tmp.delete() }
             debugLog { "store: ${file.name}: $e" }
         }
     }

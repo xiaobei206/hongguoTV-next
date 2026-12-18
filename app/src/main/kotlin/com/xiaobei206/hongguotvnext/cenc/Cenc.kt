@@ -566,7 +566,6 @@ private fun readAux(t: Track, moov: ByteArray, moovOffset: Long, fetch: Fetch?) 
     val n = t.sizes.size
     val saizDefault = t.saizDefault
     val saizSizes = t.saizSizes
-    val ivSize = t.ivSize
     if (t.saizSampleCount != n.toLong()) {
         throw CencException("cenc: saiz sample count does not match stsz")
     }
@@ -627,6 +626,7 @@ private fun addSamples(t: Track, stsc: List<Long>): List<Sample> {
         val firstChunkOneBased = stsc[e]
         val per = stsc[e + 1]
         if (firstChunkOneBased < 1L || firstChunkOneBased > totalChunks ||
+            (e == 0 && firstChunkOneBased != 1L) ||
             firstChunkOneBased <= previousFirstChunk || per <= 0L
         ) throw CencException("cenc: invalid stsc entry")
         val first = firstChunkOneBased - 1L
@@ -643,7 +643,25 @@ private fun addSamples(t: Track, stsc: List<Long>): List<Sample> {
                 if (sampleSize < 0L || off > Long.MAX_VALUE - sampleSize) {
                     throw CencException("cenc: sample offset overflow")
                 }
-                out += Sample(off, sampleSize, t.ivs[k], t.subs[k])
+                val subs = t.subs[k]
+                if (subs != null) {
+                    if (subs.size % 2 != 0) throw CencException("cenc: malformed subsample table")
+                    var covered = 0L
+                    var idx = 0
+                    while (idx < subs.size) {
+                        val clearLen = subs[idx]
+                        val encLen = subs[idx + 1]
+                        if (clearLen < 0L || encLen < 0L || covered > sampleSize ||
+                            clearLen > sampleSize - covered ||
+                            encLen > sampleSize - covered - clearLen
+                        ) {
+                            throw CencException("cenc: subsamples exceed sample size")
+                        }
+                        covered += clearLen + encLen
+                        idx += 2
+                    }
+                }
+                out += Sample(off, sampleSize, t.ivs[k], subs)
                 off += sampleSize
                 k++
                 j++

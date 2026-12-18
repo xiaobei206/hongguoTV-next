@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.xiaobei206.hongguotvnext.cast.sanitizeHandoffTransferId
 
 class TvHandoffProtocolTest {
     @Test
@@ -131,5 +132,12 @@ class TvHandoffProtocolTest {
         assertEquals("playing", ackJson.getString("state"))
         assertEquals("测试短剧", ackJson.getString("seriesTitle"))
         assertEquals(83_000L, ackJson.getLong("positionMs"))
+    }
+
+@Test
+    fun webDeviceInfoTransferIdIsTrimmedBoundedAndControlFree() {
+        val raw = "  transfer" + 10.toChar() + "id  "
+        assertEquals("transferid", sanitizeHandoffTransferId(raw))
+        assertEquals(80, sanitizeHandoffTransferId("x".repeat(100)).length)
     }
 }

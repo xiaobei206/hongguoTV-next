@@ -18,6 +18,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -37,10 +38,31 @@ internal fun preferredNsdHostAddress(info: NsdServiceInfo): String? {
         @Suppress("DEPRECATION")
         listOfNotNull(info.host)
     }
+    return selectPreferredNsdHostAddress(candidates)
+}
+
+internal fun selectPreferredNsdHostAddress(candidates: List<InetAddress>): String? {
     val selected = candidates.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
         ?: candidates.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+        ?: candidates.firstOrNull { !it.isLoopbackAddress }
         ?: candidates.firstOrNull()
-    return selected?.hostAddress?.substringBefore('%')?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val raw = selected.hostAddress?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return if (selected.isLinkLocalAddress) raw else raw.substringBefore('%')
+}
+
+internal fun hydrationFallbackLabel(
+    initialDisplayName: String,
+    initialServiceName: String,
+    initialModel: String,
+    initialInfoHydrated: Boolean,
+    mergedModel: String,
+): String {
+    val initialWasFallbackServiceName = initialModel.isBlank() && !initialInfoHydrated &&
+        (initialDisplayName == initialServiceName ||
+            initialDisplayName.startsWith("开心果 (") ||
+            initialDisplayName.startsWith("贝小果 ("))
+    return if (initialWasFallbackServiceName && mergedModel.isNotBlank()) "" else initialDisplayName
 }
 
 data class TvDevice(
@@ -700,8 +722,15 @@ class TvDiscovery(
                     val mergedShortCode = probed.shortCode.ifBlank { initial.shortCode }
                     val mergedPlatform = probed.platform.ifBlank { initial.platform }
                     val mergedAppName = probed.appName.ifBlank { initial.appName }
+                    val fallbackLabel = hydrationFallbackLabel(
+                        initialDisplayName = initial.displayName,
+                        initialServiceName = initial.serviceName,
+                        initialModel = initial.model,
+                        initialInfoHydrated = initial.infoHydrated,
+                        mergedModel = mergedModel,
+                    )
                     val mergedDisplayName = RelayDeviceNames.discoveredDisplayName(
-                        label = probed.displayName.ifBlank { initial.displayName },
+                        label = probed.displayName.ifBlank { fallbackLabel },
                         manufacturer = mergedManufacturer,
                         model = mergedModel,
                         isPhone = mergedType != "tv",
@@ -837,12 +866,17 @@ class TvDiscovery(
 /** Bounded UTF-8 line reader for LAN responses; the limit is measured in bytes. */
 internal class BoundedLineTooLongException(maxBytes: Int) : IOException("响应行超过 $maxBytes 字节")
 
+internal fun sanitizeHandoffTransferId(raw: String): String =
+    raw.filterNot { Character.isISOControl(it) }.trim().take(80)
+
 internal fun readBoundedUtf8Line(input: InputStream, maxBytes: Int): String? {
     require(maxBytes > 0) { "maxBytes must be positive" }
+    val buffered = if (input is java.io.BufferedInputStream) input
+        else java.io.BufferedInputStream(input, 2048)
     val output = ByteArrayOutputStream(minOf(maxBytes, 1024))
     var totalRead = 0
     while (true) {
-        val next = input.read()
+        val next = buffered.read()
         if (next < 0) return if (output.size() == 0) null else output.toByteArray().toString(Charsets.UTF_8)
         if (next == 10) return output.toByteArray().toString(Charsets.UTF_8)
         totalRead++
