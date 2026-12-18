@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="tv_handoff_identity.xml" />
+    <exclude domain="sharedpref" path="update_install_state.xml" />
+    <exclude domain="sharedpref" path="update_diagnostic_session.xml" />
+    <exclude domain="file" path="debug-logs/" />
+</full-backup-content>

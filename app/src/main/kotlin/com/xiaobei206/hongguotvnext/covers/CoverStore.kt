@@ -90,7 +90,12 @@ class CoverStore(private val dir: File) {
         /** The longest side covers are kept at, in pixels. */
         const val MAX_PIXELS = 600
         private const val MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
+        private const val MAX_DISK_BYTES = 100L * 1024L * 1024L
+        private const val PRUNE_DISK_TARGET_BYTES = 80L * 1024L * 1024L
+        private const val PRUNE_EVERY_SAVES = 30
     }
+
+    private val savesSincePrune = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val memory = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 8L).coerceIn(16L shl 20, 64L shl 20).toInt(),
@@ -180,7 +185,12 @@ class CoverStore(private val dir: File) {
     fun jpeg(raw: String): ByteArray? {
         val first = coverCandidateUrls(raw).firstOrNull() ?: return null
         val cached = file(key(first))
-        return if (cached.isFile) runCatching { cached.readBytes() }.getOrNull() else null
+        if (!cached.isFile) return null
+        if (cached.length() > MAX_DOWNLOAD_BYTES) {
+            cached.delete()
+            return null
+        }
+        return runCatching { cached.readBytes() }.getOrNull()
     }
 
     /** Names a cover by host + path, ignoring volatile signed query parameters. */
@@ -196,10 +206,18 @@ class CoverStore(private val dir: File) {
     private fun load(k: String, candidates: List<String>): Bitmap? {
         val path = file(k)
         if (path.exists()) {
-            BitmapFactory.decodeFile(path.path)?.let { return it }
-            // A partial/old cache file must not block a fresh download.
-            path.delete()
-            recordFailure("已删除无法解码的本地封面缓存")
+            if (path.length() > MAX_DOWNLOAD_BYTES) {
+                path.delete()
+                recordFailure("已删除超限的本地封面缓存")
+            } else {
+                val options = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                    BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+                } else null
+                BitmapFactory.decodeFile(path.path, options)?.let { return it }
+                // A partial/old cache file must not block a fresh download.
+                path.delete()
+                recordFailure("已删除无法解码的本地封面缓存")
+            }
         }
 
         for (candidate in candidates) {
@@ -318,7 +336,7 @@ class CoverStore(private val dir: File) {
     }
 
     private fun save(img: Bitmap, path: File) {
-        val tmp = File(path.parentFile, path.name + ".tmp")
+        val tmp = File(path.parentFile, "${path.name}.${java.util.UUID.randomUUID()}.tmp")
         try {
             val compressed = FileOutputStream(tmp).use { out ->
                 val ok = img.compress(Bitmap.CompressFormat.JPEG, 85, out)
@@ -332,9 +350,24 @@ class CoverStore(private val dir: File) {
                 path.delete()
                 if (!tmp.renameTo(path)) throw IOException("封面缓存文件替换失败")
             }
+            if (savesSincePrune.incrementAndGet() >= PRUNE_EVERY_SAVES) {
+                savesSincePrune.set(0)
+                pruneDiskCache()
+            }
         } catch (e: Exception) {
             tmp.delete()
             recordFailure("封面缓存保存失败：${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun pruneDiskCache() {
+        val files = dir.listFiles { f -> f.isFile && f.extension.equals("jpg", ignoreCase = true) }.orEmpty()
+        var total = files.sumOf { it.length() }
+        if (total <= MAX_DISK_BYTES) return
+        for (file in files.sortedBy { it.lastModified() }) {
+            if (total <= PRUNE_DISK_TARGET_BYTES) break
+            val length = file.length()
+            if (file.delete()) total -= length
         }
     }
 
