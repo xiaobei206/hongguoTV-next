@@ -83,6 +83,7 @@ import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.TimeControl
 import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
 import com.xiaobei206.hongguotvnext.playback.MediaCodecQueueingPolicy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -320,9 +321,13 @@ internal fun TvPlayerScreen(
                                     val seconds = player.video.position.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
                                     val seriesTitle = player.page?.series?.title.orEmpty()
                                         .ifBlank { model.history.get(seriesId)?.title.orEmpty() }
+                                    val episodeAtSend = player.number
+                                    val isSameEpisode = {
+                                        player.isPresented && player.seriesID == seriesId && player.number == episodeAtSend
+                                    }
                                     val payload = TvHandoffPayload(
                                         seriesId = seriesId,
-                                        episode = player.number,
+                                        episode = episodeAtSend,
                                         positionMs = (seconds * 1000.0).toLong(),
                                         seriesTitle = seriesTitle,
                                         senderName = selfDisplayName.orEmpty(),
@@ -364,10 +369,12 @@ internal fun TvPlayerScreen(
                                                 Toast.makeText(applicationContext, result.message, Toast.LENGTH_LONG).show()
                                                 relayDialogVisible = false
                                             } else {
-                                                if (resumeOnFailure) player.video.play()
+                                                if (resumeOnFailure && isSameEpisode()) player.video.play()
                                                 relaySendError = result.message
                                                 Toast.makeText(applicationContext, result.message, Toast.LENGTH_LONG).show()
                                             }
+                                        } catch (cancel: CancellationException) {
+                                            throw cancel
                                         } catch (error: Exception) {
                                             val outcomeUnknown = (error as? TvHandoffException)?.outcomeUnknown ?: false
                                             val errorTypes = DebugCenter.errorTypeChain(error.cause ?: error)
@@ -386,7 +393,7 @@ internal fun TvPlayerScreen(
                                                 direction = "outbound",
                                                 seriesTitle = seriesTitle,
                                             )
-                                            if (!outcomeUnknown && resumeOnFailure) player.video.play()
+                                            if (!outcomeUnknown && resumeOnFailure && isSameEpisode()) player.video.play()
                                             relaySendError = message
                                             Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
                                         } finally {
@@ -426,6 +433,7 @@ internal fun TvPlayerScreen(
             .onFocusChanged { if (it.isFocused && menuVisible) controlsFocused = false }
             .focusable()
             .onPreviewKeyEvent { event ->
+                if (relayDialogVisible) return@onPreviewKeyEvent false
                 if (event.type == KeyEventType.KeyUp && (event.key == Key.DirectionUp || event.key == Key.DirectionDown)) {
                     episodeKeyHeld = false
                     return@onPreviewKeyEvent true
@@ -1067,6 +1075,20 @@ private fun StatsGraphRow(
     sweepPosition: () -> Float,
 ) {
     val reusablePath = remember { androidx.compose.ui.graphics.Path() }
+    val speedRatios = remember(samples, kind) {
+        if (kind != StatsGraphKind.SPEED) FloatArray(0) else {
+            val maxSpeedBps = 80_000_000.0
+            val floorSpeedBps = 100_000.0
+            val maxLog = kotlin.math.ln(1.0 + maxSpeedBps / floorSpeedBps)
+            FloatArray(samples.size) { index ->
+                val speedBps = samples[index].speedBps
+                if (speedBps <= 0L) 0f else {
+                    (kotlin.math.ln(1.0 + speedBps.toDouble() / floorSpeedBps) / maxLog)
+                        .toFloat().coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = Color.White.copy(alpha = 0.83f), fontSize = 9.sp, modifier = Modifier.width(112.dp), maxLines = 1)
         Canvas(
@@ -1089,20 +1111,8 @@ private fun StatsGraphRow(
                 StatsGraphKind.SPEED -> {
                     // A single blue hue; brightness (not hue or bars) carries the
                     // speed history. Keep a dim continuous baseline while idle.
-                    val maxSpeedBps = 80_000_000.0
-                    val floorSpeedBps = 100_000.0
-                    val maxLog = kotlin.math.ln(1.0 + maxSpeedBps / floorSpeedBps)
-                    val ratios = samples.map { sample ->
-                        if (sample.speedBps <= 0L) 0f else {
-                            (kotlin.math.ln(1.0 + sample.speedBps.toDouble() / floorSpeedBps) / maxLog)
-                                .toFloat().coerceIn(0f, 1f)
-                        }
-                    }
                     val baselineY = size.height - 0.65.dp.toPx()
                     val curveHeight = (size.height - 1.4.dp.toPx()).coerceAtLeast(1f)
-                    val points = ratios.mapIndexed { index, ratio ->
-                        Offset((index.toFloat() + 0.5f) * slot, baselineY - ratio * curveHeight)
-                    }
                     val speedBlue = Color(0xFF42A5F5)
                     drawLine(
                         speedBlue.copy(alpha = 0.18f),
@@ -1113,22 +1123,28 @@ private fun StatsGraphRow(
 
                     // Catmull-Rom-style cubic segments round off abrupt sample changes.
                     // The entire time series is drawn, including zero/idle samples.
-                    for (index in 0 until points.lastIndex) {
-                        val p0 = points[(index - 1).coerceAtLeast(0)]
-                        val p1 = points[index]
-                        val p2 = points[index + 1]
-                        val p3 = points[(index + 2).coerceAtMost(points.lastIndex)]
-                        val dx = p2.x - p1.x
-                        val control1Y = (p1.y + (p2.y - p0.y) / 6f).coerceIn(0f, size.height)
-                        val control2Y = (p2.y - (p3.y - p1.y) / 6f).coerceIn(0f, size.height)
+                    for (index in 0 until speedRatios.lastIndex) {
+                        val previous = (index - 1).coerceAtLeast(0)
+                        val nextAfter = (index + 2).coerceAtMost(speedRatios.lastIndex)
+                        val x0 = (previous.toFloat() + 0.5f) * slot
+                        val y0 = baselineY - speedRatios[previous] * curveHeight
+                        val x1 = (index.toFloat() + 0.5f) * slot
+                        val y1 = baselineY - speedRatios[index] * curveHeight
+                        val x2 = ((index + 1).toFloat() + 0.5f) * slot
+                        val y2 = baselineY - speedRatios[index + 1] * curveHeight
+                        val x3 = (nextAfter.toFloat() + 0.5f) * slot
+                        val y3 = baselineY - speedRatios[nextAfter] * curveHeight
+                        val dx = x2 - x1
+                        val control1Y = (y1 + (y2 - y0) / 6f).coerceIn(0f, size.height)
+                        val control2Y = (y2 - (y3 - y1) / 6f).coerceIn(0f, size.height)
                         reusablePath.reset()
-                        reusablePath.moveTo(p1.x, p1.y)
+                        reusablePath.moveTo(x1, y1)
                         reusablePath.cubicTo(
-                            p1.x + dx / 3f, control1Y,
-                            p2.x - dx / 3f, control2Y,
-                            p2.x, p2.y,
+                            x1 + dx / 3f, control1Y,
+                            x2 - dx / 3f, control2Y,
+                            x2, y2,
                         )
-                        val intensity = ((ratios[index] + ratios[index + 1]) / 2f).coerceIn(0f, 1f)
+                        val intensity = ((speedRatios[index] + speedRatios[index + 1]) / 2f).coerceIn(0f, 1f)
                         drawPath(
                             reusablePath,
                             speedBlue.copy(alpha = 0.08f + intensity * 0.12f),
