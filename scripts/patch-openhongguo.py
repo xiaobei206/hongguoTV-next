@@ -338,12 +338,19 @@ func readAnonymous(resp *Response, request ...string) ([]byte, error) {
 	if len(request) > 1 {
 		rawURL = request[1]
 	}
+	status := resp.StatusCode
 	body, err := decodeBody(resp)
 	if err != nil {
+		if status < 200 || status >= 300 {
+			return nil, &APIError{
+				HTTPStatus: status, Message: "HTTP request failed",
+				Method: method, Path: requestPath(rawURL), ResponseBytes: len(resp.Body),
+				ContentType: responseHeader(resp, "Content-Type"),
+				ContentEncoding: responseHeader(resp, "Content-Encoding"),
+			}
+		}
 		return nil, err
 	}
-
-	status := resp.StatusCode
 	rawCode, serverMessage, hasBusinessCode := protocol.BusinessCode(body)
 	serverName := ""
 	if n, convErr := strconv.Atoi(rawCode); convErr == nil {

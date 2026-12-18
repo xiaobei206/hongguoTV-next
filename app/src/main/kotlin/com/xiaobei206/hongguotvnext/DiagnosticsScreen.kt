@@ -79,6 +79,7 @@ import com.xiaobei206.hongguotvnext.covers.CoverStore
 import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.model.SdkDiagnostics
 import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -194,13 +195,21 @@ fun DiagnosticsScreen(
         val selected = enabledCategories.toSet()
         scope.launch {
             transferState = "正在整理报告并搜索开心果手机…"
-            val result = runCatching {
-                val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
-                PhoneDiagnosticClient.sendToPreferredThenFallback(context, report) { line ->
-                    if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
-                        DebugCenter.record(DebugCategory.APP_DATA, "诊断发送: $line")
-                    }
-                }
+            val result = try {
+                Result.success(
+                    run {
+                        val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
+                        PhoneDiagnosticClient.sendToPreferredThenFallback(context, report) { line ->
+                            if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
+                                DebugCenter.record(DebugCategory.APP_DATA, "诊断发送: $line")
+                            }
+                        }
+                    },
+                )
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                Result.failure(error)
             }
             transferState = result.fold(
                 {
@@ -250,8 +259,13 @@ fun DiagnosticsScreen(
         scope.launch {
             handoffCheckBusy = true
             transferState = "正在执行接力与局域网自检（扫描约 4 秒，随后探测 TCP）…"
-            val result = runCatching { HandoffSelfCheck.run(context, handoffServer) }
-                .getOrElse { "接力自检异常：${DebugCenter.errorTypeChain(it)}" }
+            val result = try {
+                HandoffSelfCheck.run(context, handoffServer)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                "接力自检异常：${DebugCenter.errorTypeChain(error)}"
+            }
             handoffSelfCheckSummary = result
             DiagnosticSessionCache.handoffSelfCheckSummary = result
             transferState = "接力自检完成；复制/发送报告时会自动附带完整结果"
@@ -573,7 +587,13 @@ fun DiagnosticsScreen(
                         if (!resetInProgress) scope.launch {
                             resetInProgress = true
                             DebugCenter.record(DebugCategory.APP_DATA, "手动更换匿名设备：开始")
-                            val result = runCatching { model?.catalog?.resetDevice() ?: error("SDK 尚未初始化") }
+                            val result = try {
+                                Result.success(model?.catalog?.resetDevice() ?: error("SDK 尚未初始化"))
+                            } catch (cancel: CancellationException) {
+                                throw cancel
+                            } catch (error: Exception) {
+                                Result.failure(error)
+                            }
                             if (result.isSuccess) model?.player?.invalidateAfterDeviceReset()
                             if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) SdkDiagnostics.recordManualReset(result.isSuccess)
                             resetStatus = result.fold(
