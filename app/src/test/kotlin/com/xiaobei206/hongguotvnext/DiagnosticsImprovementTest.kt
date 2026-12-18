@@ -1,5 +1,10 @@
 package com.xiaobei206.hongguotvnext
 
+import com.xiaobei206.hongguotvnext.cast.hydrationFallbackLabel
+import com.xiaobei206.hongguotvnext.cast.selectPreferredNsdHostAddress
+import java.net.Inet6Address
+import java.net.InetAddress
+
 import com.xiaobei206.hongguotvnext.cast.RelayDeviceNames
 import com.xiaobei206.hongguotvnext.cast.isExpectedHandoffResponder
 import com.xiaobei206.hongguotvnext.cast.isSelfHandoffService
@@ -138,4 +143,32 @@ class DiagnosticsImprovementTest {
         assertTrue(runCatching { parseLegacyHandoffIdentityReply(missingIdentity, "probe-123") }.isFailure)
     }
 
+
+@Test
+    fun addressSelectionKeepsLinkLocalIpv6ScopeAndPrefersIpv4() {
+        val linkLocal = Inet6Address.getByAddress(
+            null,
+            byteArrayOf(0xfe.toByte(), 0x80.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+            7,
+        )
+        assertTrue(selectPreferredNsdHostAddress(listOf(linkLocal))!!.endsWith("%7"))
+        assertEquals(
+            "192.168.1.24",
+            selectPreferredNsdHostAddress(listOf(linkLocal, InetAddress.getByName("192.168.1.24"))),
+        )
+    }
+
+    @Test
+    fun fallbackServiceLabelDoesNotOverrideTcpResolvedPhoneModel() {
+        assertEquals(
+            "",
+            hydrationFallbackLabel(
+                initialDisplayName = "开心果 (476defc5)",
+                initialServiceName = "kaixinguo-476defc5",
+                initialModel = "",
+                initialInfoHydrated = false,
+                mergedModel = "24122RKC7C",
+            ),
+        )
+    }
 }
