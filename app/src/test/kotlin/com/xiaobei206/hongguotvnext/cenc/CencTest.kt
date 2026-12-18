@@ -175,6 +175,18 @@ class CencTest {
     }
 
     @Test
+    fun rejectsOverflowingExtendedBoxAtNonZeroOffset() {
+        val bytes = ByteArray(24)
+        bytes[3] = 8
+        "free".toByteArray(Charsets.US_ASCII).copyInto(bytes, 4)
+        bytes[11] = 1
+        "mdat".toByteArray(Charsets.US_ASCII).copyInto(bytes, 12)
+        val declaredSize = Long.MAX_VALUE
+        for (index in 0 until 8) bytes[16 + index] = (declaredSize ushr ((7 - index) * 8)).toByte()
+        assertTrue(Box.parse(Buffer(bytes), 8, bytes.size) == null)
+    }
+
+    @Test
     fun rejectsTooManyTopLevelBoxesInKnownLengthFile() {
         val box = byteArrayOf(
             0, 0, 0, 8,

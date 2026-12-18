@@ -1,5 +1,6 @@
 package com.xiaobei206.hongguotvnext
 
+import com.xiaobei206.hongguotvnext.cast.preferredNsdHostAddress
 import com.xiaobei206.hongguotvnext.cast.readBoundedUtf8Line
 import android.content.Context
 import android.net.nsd.NsdManager
@@ -56,6 +57,7 @@ object PhoneDiagnosticClient {
     private const val BROWSE_WINDOW_MS = 6_500L
     private const val START_CALLBACK_TIMEOUT_MS = 2_000L
     private const val RESOLVE_GRACE_MS = 1_800L
+        private const val RESOLVE_TIMEOUT_MS = 4_000L
 
     /** NSD discovery/resolve is a single shared lane on Android 6–11. */
     private val discoveryLock = Any()
@@ -157,6 +159,14 @@ object PhoneDiagnosticClient {
         )
     }
 
+    private fun decrementPending(counter: AtomicInteger, amount: Int = 1) {
+        if (amount <= 0) return
+        while (true) {
+            val current = counter.get()
+            if (current <= 0 || counter.compareAndSet(current, (current - amount).coerceAtLeast(0))) return
+        }
+    }
+
     private fun discover(
         context: Context,
         preferredHost: String?,
@@ -179,6 +189,7 @@ object PhoneDiagnosticClient {
         val resolveLock = Any()
         val queuedOrResolving = HashSet<String>()
         val resolveQueue = ArrayDeque<NsdServiceInfo>()
+        val discoveredNames = HashSet<String>()
         var resolveInFlight = false
         var preferredResolved = false
         var acceptingServices = true
@@ -194,7 +205,7 @@ object PhoneDiagnosticClient {
         fun finishResolveLocked(name: String) {
             resolveInFlight = false
             queuedOrResolving.remove(name)
-            pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
+            decrementPending(pendingResolves)
             resolveSignal.release()
             if (!preferredResolved) pumpNextResolveLocked()
         }
@@ -202,43 +213,74 @@ object PhoneDiagnosticClient {
         pumpNextResolveLocked = {
             while (!preferredResolved && !resolveInFlight && resolveQueue.isNotEmpty()) {
                 val next = resolveQueue.removeFirst()
+                if (!discoveredNames.contains(next.serviceName)) {
+                    queuedOrResolving.remove(next.serviceName)
+                    decrementPending(pendingResolves)
+                    continue
+                }
                 resolveInFlight = true
+                val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+                val timeoutThread = Thread({
+                    try {
+                        Thread.sleep(RESOLVE_TIMEOUT_MS)
+                        if (completed.compareAndSet(false, true)) {
+                            synchronized(resolveLock) {
+                                resolutionFailures.incrementAndGet()
+                                record(logger, "NSD resolve timeout name=${next.serviceName} timeout_ms=$RESOLVE_TIMEOUT_MS", warning = true)
+                                finishResolveLocked(next.serviceName)
+                            }
+                        }
+                    } catch (_: InterruptedException) {
+                        // Resolved, timed out, or cancelled.
+                    }
+                }, "hongguotv-diag-resolve-timeout").apply { isDaemon = true }
+                timeoutThread.start()
                 try {
+                    @Suppress("DEPRECATION")
                     manager.resolveService(next, object : NsdManager.ResolveListener {
                         override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                            if (!completed.compareAndSet(false, true)) return
+                            timeoutThread.interrupt()
                             synchronized(resolveLock) {
                                 resolutionFailures.incrementAndGet()
                                 record(logger, "NSD resolve failed name=${info.serviceName} error_code=$errorCode", warning = true)
-                                finishResolveLocked(info.serviceName)
+                                finishResolveLocked(next.serviceName)
                             }
                         }
 
                         override fun onServiceResolved(info: NsdServiceInfo) {
-                            val host = info.host?.hostAddress
+                            if (!completed.compareAndSet(false, true)) return
+                            timeoutThread.interrupt()
                             synchronized(resolveLock) {
+                                if (!discoveredNames.contains(info.serviceName)) {
+                                    finishResolveLocked(next.serviceName)
+                                    return
+                                }
+                                val host = preferredNsdHostAddress(info)
                                 if (host.isNullOrBlank() || info.port !in 1..65535) {
                                     resolutionFailures.incrementAndGet()
                                     record(logger, "NSD resolve invalid name=${info.serviceName} host_present=${!host.isNullOrBlank()} port=${info.port}", warning = true)
-                                    finishResolveLocked(info.serviceName)
+                                    finishResolveLocked(next.serviceName)
                                     return
                                 }
-                                val phone = DiagnosticPhone(info.serviceName, host, info.port)
-                                phones[info.serviceName] = phone
+                                phones[info.serviceName] = DiagnosticPhone(info.serviceName, host, info.port)
                                 val preferred = preferredHost != null && sameDiagnosticHost(host, preferredHost)
                                 record(logger, "NSD service resolved name=${info.serviceName} host=$host port=${info.port} preferred=$preferred")
                                 if (preferred && stopEarlyOnPreferred) preferredResolved = true
-                                finishResolveLocked(info.serviceName)
+                                finishResolveLocked(next.serviceName)
                                 if (preferred && stopEarlyOnPreferred) preferredFoundLatch.countDown()
                             }
                         }
                     })
                 } catch (e: Exception) {
-                    resolutionFailures.incrementAndGet()
-                    record(logger, "NSD resolve threw name=${next.serviceName} error_types=${errorTypeChain(e)}", warning = true)
-                    resolveInFlight = false
-                    queuedOrResolving.remove(next.serviceName)
-                    pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
-                    resolveSignal.release()
+                    if (completed.compareAndSet(false, true)) {
+                        timeoutThread.interrupt()
+                        synchronized(resolveLock) {
+                            resolutionFailures.incrementAndGet()
+                            record(logger, "NSD resolve threw name=${next.serviceName} error_types=${errorTypeChain(e)}", warning = true)
+                            finishResolveLocked(next.serviceName)
+                        }
+                    }
                 }
             }
         }
@@ -253,6 +295,7 @@ object PhoneDiagnosticClient {
                 if (!serviceInfo.serviceType.trimEnd('.').equals(SERVICE_TYPE.trimEnd('.'), true)) return
                 synchronized(resolveLock) {
                     if (!acceptingServices) return
+                    discoveredNames.add(serviceInfo.serviceName)
                     servicesFound.incrementAndGet()
                     record(logger, "NSD service found name=${serviceInfo.serviceName} type=${serviceInfo.serviceType}")
                     if (phones.containsKey(serviceInfo.serviceName) || !queuedOrResolving.add(serviceInfo.serviceName)) return
@@ -263,7 +306,18 @@ object PhoneDiagnosticClient {
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                phones.remove(serviceInfo.serviceName)
+                synchronized(resolveLock) {
+                    discoveredNames.remove(serviceInfo.serviceName)
+                    phones.remove(serviceInfo.serviceName)
+                    val iterator = resolveQueue.iterator()
+                    while (iterator.hasNext()) {
+                        if (iterator.next().serviceName == serviceInfo.serviceName) {
+                            iterator.remove()
+                            queuedOrResolving.remove(serviceInfo.serviceName)
+                            decrementPending(pendingResolves)
+                        }
+                    }
+                }
                 record(logger, "NSD service lost name=${serviceInfo.serviceName}")
             }
 
@@ -337,7 +391,7 @@ object PhoneDiagnosticClient {
                     val abandoned = resolveQueue.size
                     resolveQueue.clear()
                     repeat(abandoned) {
-                        pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
+                        decrementPending(pendingResolves)
                     }
                 }
             }
@@ -364,7 +418,7 @@ object PhoneDiagnosticClient {
                 val abandoned = resolveQueue.size
                 resolveQueue.clear()
                 repeat(abandoned) {
-                    pendingResolves.updateAndGet { (it - 1).coerceAtLeast(0) }
+                    decrementPending(pendingResolves)
                 }
             }
             if (multicastLockAcquired && multicastLock?.isHeld == true) {

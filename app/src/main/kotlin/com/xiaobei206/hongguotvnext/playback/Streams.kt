@@ -135,7 +135,7 @@ class StreamSource(
     private val mediaCache: PlaybackMediaCache,
     private val cacheKey: String,
 ) {
-    class File(val size: Long, val layout: Layout?)
+    class File(val size: Long?, val layout: Layout?)
 
     @Volatile var sources: List<String> = initialSources.toList()
         private set
@@ -175,10 +175,17 @@ class StreamSource(
         for ((i, source) in sourceList.withIndex()) {
             try {
                 val (head, total) = read(source, 0, 64L shl 10)
-                mediaCache.recordContentLength(cacheKey, total)
+                total?.let { mediaCache.recordContentLength(cacheKey, it) }
+                val fetch = com.xiaobei206.hongguotvnext.cenc.Fetch { off, n ->
+                    if (off >= 0L && n >= 0L && off <= head.size.toLong() && n <= head.size.toLong() - off) {
+                        head.copyOfRange(off.toInt(), (off + n).toInt())
+                    } else read(source, off, n).first
+                }
                 val layout = key?.let { k ->
-                    Layout.open(total, k) { off, n ->
-                        if (off + n <= head.size) head.copyOfRange(off.toInt(), (off + n).toInt()) else read(source, off, n).first
+                    if (total != null) Layout.open(total, k, fetch)
+                    else {
+                        playbackDebugLog { "stream: ${Uri.parse(source).host}: CDN 未提供总长度，改为按 MP4 box 尺寸扫描" }
+                        Layout.openUnknownLength(k, fetch)
                     }
                 }
                 good = i
@@ -200,7 +207,7 @@ class StreamSource(
     fun prefetchBody(maxBytes: Long, priority: Int): Long {
         val fileInfo = prepare()
         val allowance = if (maxBytes > 0L) maxBytes else mediaCache.availableMemoryBytes()
-        val count = minOf(fileInfo.size, allowance).coerceAtLeast(0L)
+        val count = (fileInfo.size?.let { minOf(it, allowance) } ?: allowance).coerceAtLeast(0L)
         if (count <= 0L) return 0L
         val alreadyCached = mediaCache.contiguousCachedBytes(cacheKey, 0L, count)
         if (alreadyCached >= count) return 0L
@@ -235,18 +242,17 @@ class StreamSource(
         }
     }
 
-    private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long> {
+    private fun read(source: String, offset: Long, count: Long): Pair<ByteArray, Long?> {
         if (count <= 0L) throw IOException("无效的视频读取长度")
         if (offset < 0L) throw IOException("无效的视频字节偏移")
-        // The header/CENC metadata fetch is prewarming work, not foreground playback telemetry.
         val ds = http.createDataSource()
         try {
             ds.open(DataSpec.Builder().setUri(source).setPosition(offset).setLength(count).build())
             val total = totalSize(ds.responseHeaders) ?: mediaCache.cachedContentLength(cacheKey)
-                ?: throw IOException("CDN 没有告知文件大小")
-            val out = ByteArrayOutputStream(count.toInt().coerceAtMost(1 shl 20))
+            total?.let { mediaCache.recordContentLength(cacheKey, it) }
+            val out = ByteArrayOutputStream(minOf(count, (1 shl 20).toLong()).toInt())
             val buf = ByteArray(32 shl 10)
-            while (out.size() < count) {
+            while (out.size().toLong() < count) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException("文件结构读取已取消")
                 val n = ds.read(buf, 0, minOf(buf.size.toLong(), count - out.size()).toInt())
                 if (n == C.RESULT_END_OF_INPUT) break
@@ -256,15 +262,15 @@ class StreamSource(
                 }
             }
             val bytes = out.toByteArray()
-            // Header and CENC index ranges are part of resource prewarming. Keep the original
-            // bytes in RAM so playback can reuse them at the same file offsets.
-            if (bytes.isNotEmpty()) mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = PlaybackMediaCache.PRIORITY_HEADER)
+            if (bytes.isNotEmpty()) {
+                mediaCache.storeMemory(cacheKey, offset, bytes, 0, bytes.size, priority = PlaybackMediaCache.PRIORITY_HEADER)
+            }
             return bytes to total
         } catch (e: IOException) {
             if (e !is InterruptedIOException) mediaCache.noteNetworkTrouble()
             throw e
         } finally {
-            ds.close()
+            runCatching { ds.close() }
         }
     }
 }
@@ -273,12 +279,13 @@ internal fun clampStreamSourceIndex(index: Int, sourceCount: Int): Int? =
     if (sourceCount <= 0) null else index.coerceIn(0, sourceCount - 1)
 
 /** The file's size, from the response to a range request, or to a request for the whole file. */
-private fun totalSize(headers: Map<String, List<String>>): Long? {
-    fun header(name: String) = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
-    header("Content-Range")?.let { cr ->
-        return cr.substringAfterLast('/', "").trim().toLongOrNull()?.takeIf { it > 0 }
-    }
-    return header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
+internal fun totalSize(headers: Map<String, List<String>>): Long? {
+    val contentRange = headers.entries
+        .firstOrNull { entry -> entry.key?.equals("Content-Range", ignoreCase = true) == true }
+        ?.value?.firstOrNull()?.trim() ?: return null
+    val match = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""").matchEntire(contentRange) ?: return null
+    return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
+}
 }
 
 /**
@@ -298,6 +305,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var stream: StreamSource? = null
     private var layout: Layout? = null
     private var upstream: DataSource? = null
+    private var fileSize: Long? = null
     private var position = 0L // where the next byte read belongs in the file
     private var end = 0L // past the last byte wanted
     private var source = 0
@@ -306,22 +314,30 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var opened = false
 
     override fun open(dataSpec: DataSpec): Long {
+        if (dataSpec.position < 0L) throw IOException("无效的视频字节偏移")
+        if (dataSpec.length < 0L && dataSpec.length != C.LENGTH_UNSET.toLong()) {
+            throw IOException("无效的视频读取长度")
+        }
         spec = dataSpec
         transferInitializing(dataSpec)
         val s = registry[dataSpec.uri.toString()] ?: throw IOException("这一集的地址已经失效")
         val f = s.prepare()
         stream = s
         layout = f.layout
+        fileSize = f.size
         position = dataSpec.position
-        if (position > f.size) throw IOException("超出文件末尾")
-        end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) f.size else minOf(f.size, position + dataSpec.length)
-        source = s.good
+        if (f.size != null && position > f.size) throw IOException("超出文件末尾")
+        val requestedEnd = if (dataSpec.length == C.LENGTH_UNSET.toLong()) Long.MAX_VALUE
+            else if (dataSpec.length > Long.MAX_VALUE - position) Long.MAX_VALUE
+            else position + dataSpec.length
+        end = f.size?.let { minOf(it, requestedEnd) } ?: requestedEnd
+        source = clampStreamSourceIndex(s.good, s.sources.size) ?: throw IOException("没有可用的视频地址")
         tries = 0
         bytesSinceRetry = 0L
         if (position < end && !s.hasMemoryAt(position)) connect()
         opened = true
         transferStarted(dataSpec)
-        return end - position
+        return if (f.size == null && dataSpec.length == C.LENGTH_UNSET.toLong()) C.LENGTH_UNSET.toLong() else end - position
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -351,6 +367,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 continue
             }
             if (n == C.RESULT_END_OF_INPUT) {
+                if (fileSize == null && spec?.length == C.LENGTH_UNSET.toLong()) return C.RESULT_END_OF_INPUT
                 if (!again()) throw IOException("视频下载中断")
                 connect()
                 continue
@@ -387,7 +404,9 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             val sourceUrl = currentSources[sourceIndex]
             val ds = http.createDataSource().apply { addTransferListener(PlaybackDiagnostics) }
             try {
-                ds.open(DataSpec.Builder().setUri(sourceUrl).setPosition(position).setLength(end - position).build())
+                val request = DataSpec.Builder().setUri(sourceUrl).setPosition(position)
+                if (fileSize != null || spec?.length != C.LENGTH_UNSET.toLong()) request.setLength(end - position)
+                ds.open(request.build())
                 upstream = ds
                 return
             } catch (e: IOException) {
@@ -429,6 +448,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             }
             stream = null
             layout = null
+            fileSize = null
         }
     }
 }

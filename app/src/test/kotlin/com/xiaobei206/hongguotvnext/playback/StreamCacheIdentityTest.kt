@@ -40,6 +40,19 @@ class StreamCacheIdentityTest {
     }
 
     @Test
+    fun segmentContentLengthIsNotTreatedAsWholeFileLength() {
+        assertNull(totalSize(mapOf("Content-Length" to listOf("65536"))))
+        assertEquals(123_456L, totalSize(mapOf(
+            "Content-Range" to listOf("bytes 0-65535/123456"),
+            "Content-Length" to listOf("65536"),
+        )))
+        assertNull(totalSize(mapOf(
+            "Content-Range" to listOf("bytes 0-65535/*"),
+            "Content-Length" to listOf("65536"),
+        )))
+    }
+
+    @Test
     fun sourceIndexIsClampedWhenBackupListShrinks() {
         assertEquals(0, clampStreamSourceIndex(1, 1))
         assertEquals(1, clampStreamSourceIndex(9, 2))
