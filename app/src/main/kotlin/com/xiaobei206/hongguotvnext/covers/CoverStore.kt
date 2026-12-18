@@ -141,10 +141,18 @@ class CoverStore(private val dir: File) {
         pending.forEach { it.cancel() }
     }
 
+    @Suppress("DEPRECATION")
     fun onTrimMemory(level: Int) {
-        when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> memory.evictAll()
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> memory.trimToSize(memory.maxSize() / 2)
+        when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> Unit
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ->
+                memory.trimToSize(memory.size() / 2)
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE ->
+                memory.trimToSize(memory.size() / 4)
+            else -> if (level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE) memory.evictAll()
         }
     }
 
@@ -361,6 +369,11 @@ class CoverStore(private val dir: File) {
     }
 
     private fun pruneDiskCache() {
+        val now = System.currentTimeMillis()
+        dir.listFiles { f ->
+            f.isFile && f.extension.equals("tmp", ignoreCase = true) &&
+                now - f.lastModified() > 10 * 60_000L
+        }.orEmpty().forEach { it.delete() }
         val files = dir.listFiles { f -> f.isFile && f.extension.equals("jpg", ignoreCase = true) }.orEmpty()
         var total = files.sumOf { it.length() }
         if (total <= MAX_DISK_BYTES) return
