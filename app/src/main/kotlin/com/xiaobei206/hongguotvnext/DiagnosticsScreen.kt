@@ -199,38 +199,38 @@ fun DiagnosticsScreen(
             sendingReport = true
             try {
                 transferState = "正在整理报告并搜索开心果手机…"
-            val result = try {
-                Result.success(
-                    run {
-                        val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
-                        PhoneDiagnosticClient.sendToPreferredThenFallback(context, report) { line ->
-                            if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
-                                DebugCenter.record(DebugCategory.APP_DATA, "诊断发送: $line")
+                val result = try {
+                    Result.success(
+                        run {
+                            val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
+                            PhoneDiagnosticClient.sendToPreferredThenFallback(context, report) { line ->
+                                if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
+                                    DebugCenter.record(DebugCategory.APP_DATA, "诊断发送: $line")
+                                }
                             }
+                        },
+                    )
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                transferState = result.fold(
+                    {
+                        val recent = when {
+                            it.preferredHost == null -> "没有历史接力地址"
+                            it.preferredMatched -> "已优先匹配最近投屏手机 ${it.preferredHost}"
+                            else -> "最近投屏手机 ${it.preferredHost} 未匹配，已回退扫描"
                         }
+                        val delivery = if (it.delivered > 0) {
+                            "已收到手机回执：${it.attemptedServiceName ?: "开心果"}"
+                        } else {
+                            "未收到手机回执"
+                        }
+                        "扫描 ${it.scanDurationMs}ms · 发现 ${it.found} 个接收端 · $recent · $delivery · 失败：${it.failures.joinToString().ifBlank { "无" }}"
                     },
+                    { "发送失败：${it.message ?: it.javaClass.simpleName}" },
                 )
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                Result.failure(error)
-            }
-            transferState = result.fold(
-                {
-                    val recent = when {
-                        it.preferredHost == null -> "没有历史接力地址"
-                        it.preferredMatched -> "已优先匹配最近投屏手机 ${it.preferredHost}"
-                        else -> "最近投屏手机 ${it.preferredHost} 未匹配，已回退扫描"
-                    }
-                    val delivery = if (it.delivered > 0) {
-                        "已收到手机回执：${it.attemptedServiceName ?: "开心果"}"
-                    } else {
-                        "未收到手机回执"
-                    }
-                    "扫描 ${it.scanDurationMs}ms · 发现 ${it.found} 个接收端 · $recent · $delivery · 失败：${it.failures.joinToString().ifBlank { "无" }}"
-                },
-                { "发送失败：${it.message ?: it.javaClass.simpleName}" },
-            )
                 refreshLogs()
             } finally {
                 sendingReport = false
@@ -268,15 +268,15 @@ fun DiagnosticsScreen(
             try {
                 transferState = "正在执行接力与局域网自检（扫描约 4 秒，随后探测 TCP）…"
                 val result = try {
-                HandoffSelfCheck.run(context, handoffServer)
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (error: Exception) {
-                "接力自检异常：${DebugCenter.errorTypeChain(error)}"
-            }
-            handoffSelfCheckSummary = result
-            DiagnosticSessionCache.handoffSelfCheckSummary = result
-            transferState = "接力自检完成；复制/发送报告时会自动附带完整结果"
+                    HandoffSelfCheck.run(context, handoffServer)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    "接力自检异常：${DebugCenter.errorTypeChain(error)}"
+                }
+                handoffSelfCheckSummary = result
+                DiagnosticSessionCache.handoffSelfCheckSummary = result
+                transferState = "接力自检完成；复制/发送报告时会自动附带完整结果"
                 refreshLogs()
             } finally {
                 handoffCheckBusy = false
