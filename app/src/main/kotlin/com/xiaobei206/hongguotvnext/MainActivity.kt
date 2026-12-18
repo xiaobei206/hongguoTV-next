@@ -1647,13 +1647,19 @@ private fun DeviceScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text("设备接力", fontSize = 34.sp, fontWeight = FontWeight.Bold)
-        Text("支持红果 TV Next、开心果 Android 与后续贝小果 iOS 通过同一局域网通用协议互相接力播放。", color = TvMuted, fontSize = 18.sp)
+        Text("支持手机原生接力与贝小果网页直连。网页只发送剧集信息，电视自己解析并播放；不经 N1 转发视频。", color = TvMuted, fontSize = 18.sp)
         HandoffToggleRow(enabled, onEnabledChange, controlEnabled = server != null)
         Text(
             "设备编号：${server?.shortCode ?: "—"}  ·  设备型号：${server?.hardwareModel?.ifBlank { Build.MODEL } ?: Build.MODEL}",
             fontSize = 17.sp,
             color = TvText,
         )
+        Text(
+            "网页直连端口：${TvHandoffServer.WEB_HANDOFF_PORT}  ·  电视 IP：${server?.localIpv4Addresses()?.joinToString(" / ")?.ifBlank { "请检查 Wi-Fi" } ?: "—"}",
+            fontSize = 17.sp,
+            color = TvText,
+        )
+        Text("网页接力时，请在贝小果页面填写上面的电视 IP、端口和设备编号。此页面必须保持前台运行。", color = TvMuted, fontSize = 15.sp)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
                 value = name, onValueChange = { name = it }, label = { Text("电视显示名称") }, singleLine = true
