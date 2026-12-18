@@ -105,6 +105,7 @@ internal object AppUpdateManager {
         val apiText = try {
             readText(context, RELEASE_API, "application/vnd.github+json", 64 * 1024, "release_api_check")
         } catch (apiError: IOException) {
+            if (apiError is InterruptedIOException && Thread.currentThread().isInterrupted) throw apiError
             return checkLatestFromReleasePage(context, currentVersion, apiError)
         }
         val json = JSONObject(apiText)

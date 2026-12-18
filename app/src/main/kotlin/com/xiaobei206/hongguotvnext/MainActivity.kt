@@ -200,6 +200,7 @@ class MainActivity : ComponentActivity() {
     private var handoffEnabled by mutableStateOf(true)
     private var handoffGeneration by mutableStateOf(0L)
     private var backgroundAbortedHandoffToken: Long? = null
+    private var disabledAbortedHandoffToken: Long? = null
     private var handoffStopRecorded = false
     private var displayCalibration by mutableStateOf(DisplayCalibration())
     private val calibrationPreferences get() = getSharedPreferences("display_calibration", Context.MODE_PRIVATE)
@@ -440,7 +441,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         handoffStopRecorded = false
         tvApp.handoffServer?.let { server ->
-            server.listener = if (server.enabled) ::handleHandoffRequest else null
+            server.updateListener(if (server.enabled) ::handleHandoffRequest else null)
             server.setForeground(true)
         }
         tvApp.model?.player?.returnToApp()
@@ -452,7 +453,7 @@ class MainActivity : ComponentActivity() {
         handoffStopRecorded = true
         handoffGeneration++
         tvApp.handoffServer?.let { server ->
-            server.listener = null
+            server.updateListener(null)
             server.setForeground(false)
         }
         tvApp.model?.let { model ->
@@ -465,13 +466,19 @@ class MainActivity : ComponentActivity() {
 
     private fun updateHandoffEnabled(value: Boolean) {
         handoffEnabled = value
-        val server = tvApp.handoffServer ?: return
-        server.setEnabled(value)
-        server.listener = if (value && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            ::handleHandoffRequest
-        } else {
-            null
+        if (!value) {
+            disabledAbortedHandoffToken = handoffGeneration
+            handoffGeneration++
         }
+        val server = tvApp.handoffServer ?: return
+        server.updateListener(
+            if (value && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                ::handleHandoffRequest
+            } else {
+                null
+            },
+        )
+        server.setEnabled(value)
     }
 
     private fun updateDisplayCalibration(next: DisplayCalibration) {
@@ -498,13 +505,23 @@ class MainActivity : ComponentActivity() {
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val transferFp = DebugCenter.shortFingerprint(request.transferId)
         runOnUiThread {
-            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) || !handoffEnabled) {
+            if (!handoffEnabled) {
+                DebugCenter.record(DebugCategory.APP_DATA, "接力执行: aborted reason=handoff_disabled transfer_fp=$transferFp")
+                reply(
+                    TvHandoffReply(
+                        request.transferId, false, "电视已关闭设备接力开关",
+                        tvApp.handoffServer?.deviceId.orEmpty(), state = "rejected",
+                    ),
+                )
+                return@runOnUiThread
+            }
+            if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
                 DebugCenter.record(DebugCategory.APP_DATA, "接力执行: aborted reason=activity_not_started transfer_fp=$transferFp")
                 reply(
                     TvHandoffReply(
                         request.transferId, false, "电视页面已关闭，接力已中止",
-                        tvApp.handoffServer?.deviceId.orEmpty()
-                    )
+                        tvApp.handoffServer?.deviceId.orEmpty(), state = "cancelled",
+                    ),
                 )
                 return@runOnUiThread
             }
@@ -569,10 +586,10 @@ class MainActivity : ComponentActivity() {
 
                     val result = when {
                         !sameTarget -> {
-                            val message = if (backgroundAbortedHandoffToken == handoffToken) {
-                                "电视已退到后台，接力已中止"
-                            } else {
-                                "电视播放任务已被其他操作替代"
+                            val message = when {
+                                disabledAbortedHandoffToken == handoffToken -> "电视已关闭设备接力开关"
+                                backgroundAbortedHandoffToken == handoffToken -> "电视已退到后台，接力已中止"
+                                else -> "电视播放任务已被其他操作替代"
                             }
                             TvHandoffReply(
                                 request.transferId, false, message, server?.deviceId.orEmpty(),
@@ -1944,7 +1961,7 @@ private fun SettingsScreen(
             try {
                 val currentDownloadedUpdate = downloadedUpdate
                 val result = runCatchingNonCancellation {
-                    withContext(Dispatchers.IO) {
+                    runInterruptible(Dispatchers.IO) {
                         val info = AppUpdateManager.checkLatest(context, BuildConfig.VERSION_NAME)
                         val retainedApk = currentDownloadedUpdate ?: AppUpdateManager.loadVerifiedUpdateApk(context)
                         info to retainedApk

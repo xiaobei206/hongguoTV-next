@@ -866,6 +866,15 @@ class TvDiscovery(
 /** Bounded UTF-8 line reader for LAN responses; the limit is measured in bytes. */
 internal class BoundedLineTooLongException(maxBytes: Int) : IOException("响应行超过 $maxBytes 字节")
 
+/** Avoid handing off a position at/past EOF where the peer can immediately enter STATE_ENDED. */
+internal fun clampHandoffPositionSeconds(positionSeconds: Double, durationSeconds: Double): Double {
+    if (!positionSeconds.isFinite() || positionSeconds <= 0.0) return 0.0
+    if (durationSeconds.isFinite() && durationSeconds > 2.0 && positionSeconds >= durationSeconds - 1.5) {
+        return (durationSeconds - 2.0).coerceAtLeast(0.0)
+    }
+    return positionSeconds
+}
+
 internal fun sanitizeHandoffTransferId(raw: String): String =
     raw.filterNot { Character.isISOControl(it) }.trim().take(80)
 

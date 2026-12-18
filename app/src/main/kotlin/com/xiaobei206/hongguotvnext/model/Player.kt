@@ -223,6 +223,7 @@ class Player internal constructor(
     private var start = 0.0 // where to start, in seconds
     private var gen = 0 // tells this start from later ones
     private var pending = false // waits for the series to load
+    private var initialEndRecovered = false // one recovery attempt for EOF before first playback
     private var episodeID = "" // the episode the video plays
     private val futures = LinkedHashMap<String, Future>(64, 0.75f, true)
     private var prefetchJob: Job? = null
@@ -313,6 +314,7 @@ class Player internal constructor(
         startPaused = paused
         away = false // one asked for while away, as from the notification, plays there
         pending = false
+        initialEndRecovered = false
         state = PlayerState.Resolving
         isPresented = true
         // In picture in picture the old episode stays in the window until the next replaces it.
@@ -493,7 +495,12 @@ class Player internal constructor(
             return
         }
         val d = video.duration
-        if (d.isFinite() && video.position >= d - 0.5) video.seek(0.0)
+        if (d.isFinite() && video.position >= d - 0.5) {
+            video.seek(0.0)
+            start = 0.0
+            initialEndRecovered = false
+            if (episodeID.isEmpty()) episodeID = page?.episode(number)?.id.orEmpty()
+        }
         video.play()
     }
 
@@ -764,7 +771,10 @@ class Player internal constructor(
         when (status) {
             TimeControl.PLAYING -> {
                 val transitioned = state != PlayerState.Playing
-                if (transitioned) state = PlayerState.Playing
+                if (transitioned) {
+                    state = PlayerState.Playing
+                    start = 0.0 // Initial resume offset only matters until playback has actually started.
+                }
                 if (transitioned || prewarmNeedsResume) {
                     prewarmNeedsResume = false
                     prefetch(sp)
@@ -1214,6 +1224,7 @@ class Player internal constructor(
         start = 0.0
         startPaused = false
         pending = false
+        initialEndRecovered = false
         away = false
         playOnReturn = false
         decoderFallbackTried = false
@@ -1261,14 +1272,32 @@ class Player internal constructor(
     /** On to the next episode, or the next season's first, unless the sleep timer stops here. */
     internal fun ended() {
         val sp = page ?: return
+        // A handoff/resume seek at EOF may produce STATE_ENDED before the first Playing state.
+        if (state == PlayerState.Buffering && start > 0.0 && !initialEndRecovered) {
+            val d = video.duration
+            val fallback = if (d.isFinite() && d > 2.0) (d - 2.0).coerceAtLeast(0.0) else 0.0
+            if (fallback < start) {
+                initialEndRecovered = true
+                start = fallback
+                video.seek(fallback)
+                video.play()
+                return
+            }
+        }
         clearQueuedNext("本集结束，已清除队尾预排")
         episodeID = "" // the pause that follows the end is no progress
         record(sp, number, 0.0, 0.0, finished = true)
         if (sleep == Sleep.EndOfEpisode) {
             chooseSleep(Sleep.Off)
+            if (state == PlayerState.Buffering) state = PlayerState.Idle
             return
         }
-        app.following(sp, number)?.let { play(it.first, it.second) }
+        val next = app.following(sp, number)
+        if (next != null) {
+            play(next.first, next.second)
+        } else if (state == PlayerState.Buffering) {
+            state = PlayerState.Idle
+        }
     }
 
     private fun record(sp: SeriesPage, n: Int, position: Double, duration: Double, finished: Boolean) {

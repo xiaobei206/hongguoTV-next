@@ -885,6 +885,48 @@ class CatalogTest {
         assertTrue(model.player.danmaku.isEmpty())
         assertTrue(catalog.calls.none { it.startsWith("danmaku:") })
     }
+    @Test
+    fun tailSeekEndingBeforePlayingRecoversWithoutJumpingEpisode() = runTest {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        catalog.playable("1", 3)
+        video.duration = 120.0
+        val model = testModel(backgroundScope, catalog, video)
+        val player = model.player
+
+        player.play("1", 1, start = 119.8)
+        runCurrent()
+        assertEquals(PlayerState.Buffering, player.state)
+
+        video.listener?.ended()
+        runCurrent()
+
+        assertEquals("片尾越界起播应回退当前集，不能误跳下一集", 1, player.number)
+        assertEquals(118.0, video.position, 0.001)
+        assertTrue(video.wantsToPlay)
+        assertFalse(model.history.get("1")?.finished == true)
+    }
+
+    @Test
+    fun unrecoverableEndWhileBufferingOnLastEpisodeLeavesBufferingState() = runTest {
+        val catalog = FakeCatalog()
+        val video = FakeVideo()
+        catalog.playable("1", 1)
+        video.duration = 0.0
+        val model = testModel(backgroundScope, catalog, video)
+        val player = model.player
+
+        player.play("1", 1, start = 0.0)
+        runCurrent()
+        assertEquals(PlayerState.Buffering, player.state)
+
+        video.listener?.ended()
+        runCurrent()
+
+        assertEquals(1, player.number)
+        assertEquals(PlayerState.Idle, player.state)
+    }
+
 }
 
 class StoreTest {

@@ -167,8 +167,11 @@ class TvHandoffServer(context: Context) {
     var enabled: Boolean = prefs.getBoolean("enabled", true)
         private set
 
-    @Volatile
     var listener: ((TvHandoffRequest, (TvHandoffReply) -> Unit) -> Unit)? = null
+        get() = synchronized(pendingReplyLock) { field }
+        set(value) {
+            synchronized(pendingReplyLock) { field = value }
+        }
 
     @Volatile private var foreground = false
     @Volatile private var serverSocket: ServerSocket? = null
@@ -291,15 +294,53 @@ class TvHandoffServer(context: Context) {
 
     /** Persistent user preference. New installs default to enabled. */
     fun setEnabled(value: Boolean) {
-        enabled = value
+        val disabled = synchronized(pendingReplyLock) {
+            val wasEnabled = enabled
+            enabled = value
+            wasEnabled && !value
+        }
         prefs.edit().putBoolean("enabled", value).apply()
+        if (disabled) cancelPendingReplies("电视已关闭设备接力开关")
         updateAvailability()
     }
 
     /** NSD advertisement is only active while the Activity is in the foreground. */
     fun setForeground(value: Boolean) {
-        foreground = value
+        val leftForeground = synchronized(pendingReplyLock) {
+            val wasForeground = foreground
+            foreground = value
+            wasForeground && !value
+        }
+        if (leftForeground) cancelPendingReplies("电视已退到后台，接力已中止")
         updateAvailability()
+    }
+
+    fun updateListener(next: ((TvHandoffRequest, (TvHandoffReply) -> Unit) -> Unit)?) {
+        listener = next
+    }
+
+    private fun cancelPendingReplies(message: String) {
+        val waiting = synchronized(pendingReplyLock) {
+            pendingReplies.entries.mapNotNull { entry ->
+                val transferId = entry.key
+                val callback = entry.value
+                if (pendingReplies.remove(transferId, callback)) transferId to callback else null
+            }
+        }
+        waiting.forEach { (transferId, callback) ->
+            runCatching {
+                callback(
+                    TvHandoffReply(
+                        transferId = transferId,
+                        accepted = false,
+                        message = message,
+                        deviceId = deviceId,
+                        state = "cancelled",
+                        displayName = displayName,
+                    ),
+                )
+            }
+        }
     }
 
     private fun updateAvailability() {
@@ -332,27 +373,11 @@ class TvHandoffServer(context: Context) {
     }
 
     fun stop() {
-        val waiting = synchronized(pendingReplyLock) {
+        synchronized(pendingReplyLock) {
             foreground = false
             started.set(false)
-            pendingReplies.entries.mapNotNull { entry ->
-                val transferId = entry.key
-                val callback = entry.value
-                if (pendingReplies.remove(transferId, callback)) transferId to callback else null
-            }
         }
-        waiting.forEach { (transferId, callback) ->
-            callback(
-                TvHandoffReply(
-                    transferId = transferId,
-                    accepted = false,
-                    message = "电视接力服务已停止",
-                    deviceId = deviceId,
-                    state = "cancelled",
-                    displayName = displayName,
-                ),
-            )
-        }
+        cancelPendingReplies("电视接力服务已停止")
         runOnNsdThread {
             stopping = true
             available = false
@@ -498,6 +523,7 @@ class TvHandoffServer(context: Context) {
         val startedAt = SystemClock.elapsedRealtime()
         socket.use { client ->
             val remoteHost = client.inetAddress?.hostAddress?.substringBefore('%')?.trim().orEmpty().ifBlank { "unknown" }
+            var currentTransferId = ""
             try {
                 client.soTimeout = 5_000
                 val requestText = try {
@@ -512,9 +538,12 @@ class TvHandoffServer(context: Context) {
                     return
                 }
 
+                currentTransferId = runCatching { org.json.JSONObject(requestText).optString("transferId") }.getOrDefault("")
+
                 // Side-effect-free device info query (for Android 6 empty TXT, iOS 15, and diagnostics).
                 val infoRequest = TvHandoffProtocol.parseDeviceInfoRequest(requestText)
                 if (infoRequest != null) {
+                    currentTransferId = infoRequest.transferId
                     val infoReply = TvHandoffDeviceInfoReply(
                         transferId = infoRequest.transferId,
                         accepted = enabled && foreground,
@@ -541,6 +570,7 @@ class TvHandoffServer(context: Context) {
                     return
                 }
                 val request = parsedRequest.copy(remoteHost = remoteHost)
+                currentTransferId = request.transferId
                 val transferFp = DebugCenter.shortFingerprint(request.transferId)
                 if (request.targetDeviceId.isNotBlank() && request.targetDeviceId != deviceId) {
                     serverDebug {
@@ -553,8 +583,23 @@ class TvHandoffServer(context: Context) {
                     )
                     return
                 }
+                if (!enabled) {
+                    serverDebug { "inbound_rejected reason=handoff_disabled remote=$remoteHost transfer_fp=$transferFp" }
+                    writeReply(
+                        client,
+                        TvHandoffReply(
+                            request.transferId,
+                            false,
+                            "电视已关闭设备接力开关",
+                            deviceId,
+                            state = "rejected",
+                            displayName = displayName,
+                        ),
+                    )
+                    return
+                }
                 val receiver = listener
-                if (receiver == null) {
+                if (receiver == null || !foreground) {
                     serverDebug { "inbound_rejected reason=no_foreground_listener remote=$remoteHost transfer_fp=$transferFp" }
                     writeReply(
                         client,
@@ -613,7 +658,7 @@ class TvHandoffServer(context: Context) {
                 runCatching {
                     writeReply(
                         client,
-                        TvHandoffReply("", false, e.message ?: "电视接收请求失败", deviceId, state = "failed", displayName = displayName),
+                        TvHandoffReply(sanitizeHandoffTransferId(currentTransferId), false, e.message ?: "电视接收请求失败", deviceId, state = "failed", displayName = displayName),
                     )
                 }
             }

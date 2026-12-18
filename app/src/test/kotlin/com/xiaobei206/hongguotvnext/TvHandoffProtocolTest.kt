@@ -140,4 +140,13 @@ class TvHandoffProtocolTest {
         assertEquals("transferid", sanitizeHandoffTransferId(raw))
         assertEquals(80, sanitizeHandoffTransferId("x".repeat(100)).length)
     }
+    @Test
+    fun clampsTailHandoffPositionAwayFromImmediateEof() {
+        assertEquals(0.0, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(Double.NaN, 120.0), 0.0)
+        assertEquals(42.5, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(42.5, 120.0), 0.001)
+        assertEquals(118.0, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(119.5, 120.0), 0.001)
+        assertEquals(118.0, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(125.0, 120.0), 0.001)
+        assertEquals(1.0, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(1.0, 1.5), 0.001)
+    }
+
 }

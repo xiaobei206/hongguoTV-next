@@ -75,6 +75,7 @@ import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.cast.TvDevice
 import com.xiaobei206.hongguotvnext.cast.TvDiscovery
 import com.xiaobei206.hongguotvnext.cast.TvHandoffClient
+import com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds
 import com.xiaobei206.hongguotvnext.cast.TvHandoffException
 import com.xiaobei206.hongguotvnext.cast.TvHandoffPayload
 import com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord
@@ -312,16 +313,24 @@ internal fun TvPlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onFocused = {},
                             onClick = {
+                                if (relaySendingDevice != null) return@PlayerControlButton
                                 val seriesId = player.seriesID
                                 if (seriesId.isNullOrBlank() || player.number < 1) {
                                     Toast.makeText(context, "当前没有可接力的剧集", Toast.LENGTH_SHORT).show()
                                 } else {
                                     relaySendingDevice = device.key
                                     relaySendError = null
-                                    val seconds = player.video.position.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+                                    val episodeAtSend = player.number
+                                    val rawSeconds = player.video.position
+                                        .takeIf { it.isFinite() && it > 0.0 }
+                                        ?: model.history.get(seriesId)
+                                            ?.takeIf { it.episode == episodeAtSend && !it.finished }
+                                            ?.position
+                                            ?.takeIf { it.isFinite() && it > 0.0 }
+                                        ?: 0.0
+                                    val seconds = clampHandoffPositionSeconds(rawSeconds, player.video.duration)
                                     val seriesTitle = player.page?.series?.title.orEmpty()
                                         .ifBlank { model.history.get(seriesId)?.title.orEmpty() }
-                                    val episodeAtSend = player.number
                                     val isSameEpisode = {
                                         player.isPresented && player.seriesID == seriesId && player.number == episodeAtSend
                                     }

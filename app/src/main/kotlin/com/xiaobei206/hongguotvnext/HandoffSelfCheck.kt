@@ -101,7 +101,7 @@ internal object HandoffSelfCheck {
         }
 
         pumpNextResolveLocked = {
-            while (!resolveInFlight && resolveQueue.isNotEmpty()) {
+            while (accepting && !resolveInFlight && resolveQueue.isNotEmpty()) {
                 val next = resolveQueue.removeFirst()
                 resolveInFlight = true
                 val completed = AtomicBoolean(false)
