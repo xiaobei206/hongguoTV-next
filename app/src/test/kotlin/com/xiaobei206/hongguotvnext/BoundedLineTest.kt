@@ -28,4 +28,15 @@ class BoundedLineTest {
             // Expected.
         }
     }
+
+    @Test
+    fun countsCarriageReturnsAgainstByteBudget() {
+        val bytes = ByteArray(9) { 13 }
+        try {
+            readBoundedUtf8Line(ByteArrayInputStream(bytes), 8)
+            throw AssertionError("Expected BoundedLineTooLongException for CR-only input")
+        } catch (_: BoundedLineTooLongException) {
+            // Raw CR bytes count against the budget.
+        }
+    }
 }

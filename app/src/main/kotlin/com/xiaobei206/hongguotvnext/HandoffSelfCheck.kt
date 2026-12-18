@@ -136,7 +136,7 @@ internal object HandoffSelfCheck {
                         override fun onServiceResolved(info: NsdServiceInfo) {
                             if (!completed.compareAndSet(false, true)) return
                             timeoutThread.interrupt()
-                            val host = info.host?.hostAddress.orEmpty()
+                            val host = com.xiaobei206.hongguotvnext.cast.preferredNsdHostAddress(info).orEmpty()
                             val port = info.port
                             val rawDeviceId = attribute(info, "deviceid")
                             val label = attribute(info, "label").ifBlank { info.serviceName }
@@ -336,7 +336,9 @@ internal object HandoffSelfCheck {
 
     private fun probeTcpPeers(peers: List<ResolvedPeer>): Map<ResolvedPeer, String> {
         if (peers.isEmpty()) return emptyMap()
-        val executor = Executors.newFixedThreadPool(peers.size.coerceAtMost(MAX_PROBED_PEERS))
+        val executor = Executors.newFixedThreadPool(peers.size.coerceAtMost(MAX_PROBED_PEERS)) { task ->
+            Thread(task, "hongguotv-handoff-check-tcp").apply { isDaemon = true }
+        }
         return try {
             val tasks = peers.map { peer -> Callable { probeTcp(peer.host, peer.port) } }
             val futures = executor.invokeAll(tasks, TCP_PROBE_TIMEOUT_MS.toLong() + 500L, TimeUnit.MILLISECONDS)

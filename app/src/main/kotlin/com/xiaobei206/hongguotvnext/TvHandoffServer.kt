@@ -140,6 +140,8 @@ class TvHandoffServer(context: Context) {
 
     private val started = AtomicBoolean(false)
     private val recentTransferIds = LinkedHashMap<String, Long>(32, 0.75f, true)
+    private val pendingReplyLock = Any()
+    private val pendingReplies = java.util.concurrent.ConcurrentHashMap<String, (TvHandoffReply) -> Unit>()
 
     val deviceId: String = prefs.getString("device_id", null)?.takeIf { it.isNotBlank() }
         ?: UUID.randomUUID().toString().also { prefs.edit().putString("device_id", it).apply() }
@@ -182,8 +184,10 @@ class TvHandoffServer(context: Context) {
         }
     }
 
+    val isWebListening: Boolean get() = webListening
+
     fun diagnosticSummary(): String =
-        "enabled=$enabled, foreground=$foreground, port=$boundPortSnapshot, nsd_state=$nsdState, " +
+        "enabled=$enabled, foreground=$foreground, port=$boundPortSnapshot, web_http=$webListening($WEB_HANDOFF_PORT), nsd_state=$nsdState, " +
             "service=${activeServiceName.ifBlank { "none" }}, last_nsd_error=${lastNsdErrorCode?.toString() ?: "none"}, " +
             "short_code=$shortCode, label=$displayName, self_fp=${DebugCenter.shortFingerprint(deviceId)}"
 
@@ -327,8 +331,27 @@ class TvHandoffServer(context: Context) {
     }
 
     fun stop() {
-        foreground = false
-        started.set(false)
+        val waiting = synchronized(pendingReplyLock) {
+            foreground = false
+            started.set(false)
+            pendingReplies.entries.mapNotNull { entry ->
+                val transferId = entry.key
+                val callback = entry.value
+                if (pendingReplies.remove(transferId, callback)) transferId to callback else null
+            }
+        }
+        waiting.forEach { (transferId, callback) ->
+            callback(
+                TvHandoffReply(
+                    transferId = transferId,
+                    accepted = false,
+                    message = "电视接力服务已停止",
+                    deviceId = deviceId,
+                    state = "cancelled",
+                    displayName = displayName,
+                ),
+            )
+        }
         runOnNsdThread {
             stopping = true
             available = false
@@ -344,7 +367,7 @@ class TvHandoffServer(context: Context) {
         webServerSocket = null
         webAcceptExecutor.shutdownNow()
         acceptExecutor.shutdownNow()
-        clientExecutor.shutdownNow()
+        clientExecutor.shutdown()
     }
 
     private fun runOnNsdThread(action: () -> Unit) {
@@ -562,43 +585,12 @@ class TvHandoffServer(context: Context) {
                     "inbound_received remote=$remoteHost transfer_fp=$transferFp sender=${request.senderName.ifBlank { "unknown" }} " +
                         "series=${request.seriesId} ep=${request.episode} pos_ms=${request.positionMs}"
                 }
-                client.soTimeout = 40_000
-
-                val latch = CountDownLatch(1)
-                val completed = AtomicBoolean(false)
-                val result = java.util.concurrent.atomic.AtomicReference<TvHandoffReply?>(null)
-                val callback: (TvHandoffReply) -> Unit = { reply ->
-                    if (completed.compareAndSet(false, true)) {
-                        result.set(reply)
-                        latch.countDown()
-                    }
-                }
-                receiver.invoke(request, callback)
-                val finished = latch.await(37, TimeUnit.SECONDS)
-                val rawResponse = if (finished) {
-                    result.get() ?: TvHandoffReply(
-                        request.transferId, false, "电视没有完成播放确认", deviceId,
-                        state = "failed", displayName = displayName,
-                    )
-                } else {
-                    TvHandoffReply(
-                        request.transferId, false, "电视启动播放超时，请检查网络或重试", deviceId,
-                        state = "timeout", displayName = displayName,
-                    )
-                }
-                val response = rawResponse.copy(
-                    displayName = rawResponse.displayName.ifBlank { displayName },
-                    deviceType = rawResponse.deviceType.ifBlank { "tv" },
-                    seriesId = rawResponse.seriesId.ifBlank { request.seriesId },
-                    seriesTitle = rawResponse.seriesTitle.ifBlank { request.seriesTitle },
-                    episode = if (rawResponse.episode > 0) rawResponse.episode else request.episode,
-                    positionMs = if (rawResponse.positionMs > 0L) rawResponse.positionMs else request.positionMs,
-                )
+                val response = dispatchAndAwait(request, receiver, client)
                 writeReply(client, response)
                 val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
                 serverDebug {
                     "inbound_replied remote=$remoteHost transfer_fp=$transferFp " +
-                        "finished=$finished accepted=${response.accepted} state=${response.state} " +
+                        "accepted=${response.accepted} state=${response.state} " +
                         "elapsed_ms=$elapsedMs message=${response.message}"
                 }
                 if (response.accepted) {
@@ -740,13 +732,15 @@ class TvHandoffServer(context: Context) {
                     senderDeviceType = form["senderDeviceType"].orEmpty().take(24),
                     remoteHost = client.inetAddress?.hostAddress?.substringBefore('%').orEmpty(),
                 )
+                val receiver = listener
                 val rejectMessage = when {
                     form["protocol"]?.toIntOrNull() != PROTOCOL_VERSION || form["type"] != "play" -> "接力协议版本不兼容"
-                    request.transferId.length !in 1..80 || request.seriesId.isBlank() || request.seriesId.length > 256 -> "剧集标识或交接编号无效"
+                    request.transferId.length !in 1..80 || request.transferId.any { Character.isISOControl(it) } ||
+                        request.seriesId.isBlank() || request.seriesId.length > 256 || request.seriesId.any { Character.isISOControl(it) } -> "剧集标识或交接编号无效"
                     request.episode !in 1..100_000 || request.positionMs !in 0L..MAX_REQUEST_POSITION_MS -> "集数或播放进度超出允许范围"
                     request.targetDeviceId != deviceId -> "目标电视身份不匹配"
                     form["pairingCode"] != shortCode -> "接力码不匹配，请核对电视界面显示的设备编号"
-                    !enabled || !foreground || listener == null -> "请先在电视上打开红果 TV Next 的设备接力页面并保持前台运行"
+                    !enabled || !foreground || receiver == null -> "请先在电视上打开红果 TV Next 的设备接力页面并保持前台运行"
                     !rememberTransferOnce(request.transferId) -> "重复的接力请求已忽略"
                     else -> ""
                 }
@@ -754,28 +748,7 @@ class TvHandoffServer(context: Context) {
                     writeWebReply(client, TvHandoffReply(request.transferId, false, rejectMessage, deviceId, state = if (rejectMessage.startsWith("重复")) "duplicate" else "rejected", displayName = displayName, seriesId = request.seriesId, seriesTitle = request.seriesTitle, episode = request.episode, positionMs = request.positionMs.coerceAtLeast(0L)))
                     return
                 }
-                val latch = CountDownLatch(1)
-                val completed = AtomicBoolean(false)
-                val result = java.util.concurrent.atomic.AtomicReference<TvHandoffReply?>(null)
-                val callback: (TvHandoffReply) -> Unit = { reply ->
-                    if (completed.compareAndSet(false, true)) {
-                        result.set(reply)
-                        latch.countDown()
-                    }
-                }
-                client.soTimeout = 40_000
-                listener?.invoke(request, callback)
-                val finished = latch.await(37, TimeUnit.SECONDS)
-                val raw = if (finished) result.get() ?: TvHandoffReply(request.transferId, false, "电视没有完成播放确认", deviceId, state = "failed", displayName = displayName)
-                    else TvHandoffReply(request.transferId, false, "电视启动播放超时，请检查网络或重试", deviceId, state = "timeout", displayName = displayName)
-                val reply = raw.copy(
-                    displayName = raw.displayName.ifBlank { displayName },
-                    deviceType = raw.deviceType.ifBlank { "tv" },
-                    seriesId = raw.seriesId.ifBlank { request.seriesId },
-                    seriesTitle = raw.seriesTitle.ifBlank { request.seriesTitle },
-                    episode = if (raw.episode > 0) raw.episode else request.episode,
-                    positionMs = if (raw.positionMs > 0L) raw.positionMs else request.positionMs,
-                )
+                val reply = dispatchAndAwait(request, receiver ?: return, client)
                 writeWebReply(client, reply)
                 serverDebug { "web_handoff_replied remote=" + (client.inetAddress?.hostAddress ?: "unknown") + " transfer_fp=" + DebugCenter.shortFingerprint(transferId) + " accepted=" + reply.accepted + " state=" + reply.state }
             } catch (e: Exception) {
@@ -785,26 +758,89 @@ class TvHandoffServer(context: Context) {
         }
     }
 
+    private fun dispatchAndAwait(
+        request: TvHandoffRequest,
+        receiver: (TvHandoffRequest, (TvHandoffReply) -> Unit) -> Unit,
+        client: Socket,
+    ): TvHandoffReply {
+        val latch = CountDownLatch(1)
+        val completed = AtomicBoolean(false)
+        val result = java.util.concurrent.atomic.AtomicReference<TvHandoffReply?>(null)
+        val callback: (TvHandoffReply) -> Unit = { reply ->
+            if (completed.compareAndSet(false, true)) {
+                result.set(reply)
+                latch.countDown()
+            }
+        }
+        var registered = false
+        try {
+            val admitted = synchronized(pendingReplyLock) {
+                if (!started.get() || !enabled || !foreground || listener !== receiver) false
+                else {
+                    pendingReplies[request.transferId] = callback
+                    registered = true
+                    receiver.invoke(request, callback)
+                    true
+                }
+            }
+            if (!admitted) {
+                return TvHandoffReply(
+                    request.transferId, false, "电视接力服务已停止或离开前台", deviceId,
+                    state = "cancelled", displayName = displayName,
+                    seriesId = request.seriesId, seriesTitle = request.seriesTitle,
+                    episode = request.episode, positionMs = request.positionMs,
+                )
+            }
+            client.soTimeout = 40_000
+            val finished = latch.await(37, TimeUnit.SECONDS)
+            val raw = if (finished) result.get() ?: TvHandoffReply(
+                request.transferId, false, "电视没有完成播放确认", deviceId,
+                state = "failed", displayName = displayName,
+            ) else TvHandoffReply(
+                request.transferId, false, "电视启动播放超时，请检查网络或重试", deviceId,
+                state = "timeout", displayName = displayName,
+            )
+            return raw.copy(
+                displayName = raw.displayName.ifBlank { displayName },
+                deviceType = raw.deviceType.ifBlank { "tv" },
+                seriesId = raw.seriesId.ifBlank { request.seriesId },
+                seriesTitle = raw.seriesTitle.ifBlank { request.seriesTitle },
+                episode = if (raw.episode > 0) raw.episode else request.episode,
+                positionMs = if (raw.positionMs > 0L) raw.positionMs else request.positionMs,
+            )
+        } finally {
+            if (registered) pendingReplies.remove(request.transferId, callback)
+        }
+    }
+
     private fun readHttpLine(input: InputStream, maxBytes: Int): String? {
-        val output = ByteArrayOutputStream()
-        while (output.size() <= maxBytes) {
+        val output = ByteArrayOutputStream(minOf(maxBytes, 1024))
+        var totalRead = 0
+        while (true) {
             val next = input.read()
             if (next < 0) return if (output.size() == 0) null else output.toByteArray().toString(Charsets.UTF_8)
             if (next == 10) break
+            totalRead++
+            if (totalRead > maxBytes) throw IllegalArgumentException("HTTP line too long")
             if (next != 13) output.write(next)
         }
-        if (output.size() > maxBytes) throw IllegalArgumentException("HTTP line too long")
         return output.toByteArray().toString(Charsets.UTF_8)
     }
 
-    private fun decodeUrlForm(raw: String): Map<String, String> = runCatching {
-        raw.split('&').filter { it.isNotEmpty() }.associate { pair ->
+    private fun decodeUrlForm(raw: String): Map<String, String> {
+        if (raw.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (pair in raw.split('&')) {
+            if (pair.isEmpty()) continue
             val index = pair.indexOf('=')
-            val key = if (index >= 0) pair.substring(0, index) else pair
-            val value = if (index >= 0) pair.substring(index + 1) else ""
-            URLDecoder.decode(key, "UTF-8") to URLDecoder.decode(value, "UTF-8")
+            val rawKey = if (index >= 0) pair.substring(0, index) else pair
+            val rawValue = if (index >= 0) pair.substring(index + 1) else ""
+            val key = runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey)
+            val value = runCatching { URLDecoder.decode(rawValue, "UTF-8") }.getOrDefault(rawValue)
+            result[key] = value
         }
-    }.getOrDefault(emptyMap())
+        return result
+    }
 
     private fun writeWebReply(socket: Socket, reply: TvHandoffReply) {
         val json = TvHandoffProtocol.encodeReply(reply).trimEnd()
@@ -813,7 +849,7 @@ class TvHandoffServer(context: Context) {
 
     private fun writeWebHtml(socket: Socket, transferId: String, payload: JSONObject, status: Int) {
         val encoded = Base64.encodeToString(payload.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val html = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>红果 TV 接力回执</title><body style="font:16px system-ui;padding:24px;background:#111;color:#eee"><h2 id="title">正在接收电视回执…</h2><p id="message">此页只传递剧集信息，没有传输视频流。</p><script>(function(){try{var b=atob('$encoded');var bytes=Uint8Array.from(b,function(c){return c.charCodeAt(0)});var data=JSON.parse(new TextDecoder().decode(bytes));var result={type:data.type==='device_info_ack'?'beixiaoguo-device-info':'beixiaoguo-handoff-ack',transferId:data.transferId||'',ack:data};document.getElementById('title').textContent=data.accepted&&data.state==='playing'?'电视已开始播放':'电视未确认播放';document.getElementById('message').textContent=data.message||'接力已处理';if(window.opener){window.opener.postMessage(result,'*');setTimeout(function(){window.close()},300)} }catch(e){document.getElementById('title').textContent='接力回执解析失败';document.getElementById('message').textContent='请检查电视和浏览器版本。'}})();</script></body>"""
+        val html = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>红果 TV 接力回执</title><body style="font:16px system-ui;padding:24px;background:#111;color:#eee"><h2 id="title">正在接收电视回执…</h2><p id="message">此页只传递剧集信息，没有传输视频流。</p><script>(function(){try{var b=atob('$encoded');var bytes=Uint8Array.from(b,function(c){return c.charCodeAt(0)});var data=JSON.parse(new TextDecoder().decode(bytes));var result={type:data.type==='device_info_ack'?'beixiaoguo-device-info':'beixiaoguo-handoff-ack',transferId:data.transferId||'',ack:data};var heading=data.type==='device_info_ack'?(data.accepted?'已读取电视信息':'电视暂不可接力'):(data.accepted&&data.state==='playing'?'电视已开始播放':'电视未确认播放');document.getElementById('title').textContent=heading;document.getElementById('message').textContent=data.message||'接力已处理';if(window.opener){window.opener.postMessage(result,'*');setTimeout(function(){window.close()},300)} }catch(e){document.getElementById('title').textContent='接力回执解析失败';document.getElementById('message').textContent='请检查电视和浏览器版本。'}})();</script></body>"""
         val bytes = html.toByteArray(Charsets.UTF_8)
         val statusText = if (status == 200) "OK" else "Bad Request"
         val headers = "HTTP/1.1 " + status + " " + statusText + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + bytes.size + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
@@ -876,7 +912,7 @@ object TvHandoffProtocol {
                 return null
             }
             val transferId = json.optString("transferId").trim()
-            if (transferId.length !in 1..80) return null
+            if (transferId.length !in 1..80 || transferId.any { Character.isISOControl(it) }) return null
             TvHandoffDeviceInfoRequest(transferId)
         }.getOrNull()
     }
@@ -910,7 +946,9 @@ object TvHandoffProtocol {
             val seriesId = json.optString("seriesId").trim()
             val episode = json.optInt("episode")
             val position = json.optLong("positionMs", 0L)
-            if (transferId.length !in 1..80 || seriesId.isBlank() || seriesId.length > 256) return null
+            if (transferId.length !in 1..80 || transferId.any { Character.isISOControl(it) } ||
+                seriesId.isBlank() || seriesId.length > 256 || seriesId.any { Character.isISOControl(it) }
+            ) return null
             if (episode !in 1..100_000 || position !in 0L..MAX_POSITION_MS) return null
             TvHandoffRequest(
                 transferId = transferId,

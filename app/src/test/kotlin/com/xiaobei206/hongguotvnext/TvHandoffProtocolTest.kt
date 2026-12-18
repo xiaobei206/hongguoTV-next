@@ -44,6 +44,9 @@ class TvHandoffProtocolTest {
         assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("positionMs", -1).toString()))
         assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("positionMs", TvHandoffProtocol.MAX_POSITION_MS + 1L).toString()))
         assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("seriesId", "x".repeat(257)).toString()))
+        assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("seriesId", "series\\nforged").toString()))
+        assertNull(TvHandoffProtocol.parseRequest(JSONObject(valid.toString()).put("transferId", "id\\u0000forged").toString()))
+        assertNull(TvHandoffProtocol.parseDeviceInfoRequest(JSONObject().put("protocol", 1).put("type", "device_info").put("transferId", "id\\u0000forged").toString()))
     }
 
     @Test

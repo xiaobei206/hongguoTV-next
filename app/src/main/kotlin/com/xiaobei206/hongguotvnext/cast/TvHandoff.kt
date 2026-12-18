@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -28,6 +29,19 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal fun preferredNsdHostAddress(info: NsdServiceInfo): String? {
+    val candidates = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        runCatching { info.hostAddresses }.getOrNull().orEmpty()
+    } else {
+        @Suppress("DEPRECATION")
+        listOfNotNull(info.host)
+    }
+    val selected = candidates.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+        ?: candidates.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+        ?: candidates.firstOrNull()
+    return selected?.hostAddress?.substringBefore('%')?.trim()?.takeIf { it.isNotEmpty() }
+}
 
 data class TvDevice(
     val deviceId: String,
@@ -687,7 +701,7 @@ class TvDiscovery(
                     val mergedPlatform = probed.platform.ifBlank { initial.platform }
                     val mergedAppName = probed.appName.ifBlank { initial.appName }
                     val mergedDisplayName = RelayDeviceNames.discoveredDisplayName(
-                        label = probed.displayName.ifBlank { if (probed.legacyReply) initial.displayName else "" },
+                        label = probed.displayName.ifBlank { initial.displayName },
                         manufacturer = mergedManufacturer,
                         model = mergedModel,
                         isPhone = mergedType != "tv",
@@ -732,7 +746,7 @@ class TvDiscovery(
     }
 
     private fun toDevice(info: NsdServiceInfo, discoveredType: String, txtCount: Int): TvDevice? {
-        val host = info.host?.hostAddress
+        val host = preferredNsdHostAddress(info)
         if (host.isNullOrBlank()) {
             handoffDebug { "nsd_resolve_discarded reason=missing_host type=$discoveredType name=${info.serviceName}" }
             return null
@@ -826,14 +840,16 @@ internal class BoundedLineTooLongException(maxBytes: Int) : IOException("响应�
 internal fun readBoundedUtf8Line(input: InputStream, maxBytes: Int): String? {
     require(maxBytes > 0) { "maxBytes must be positive" }
     val output = ByteArrayOutputStream(minOf(maxBytes, 1024))
+    var totalRead = 0
     while (true) {
         val next = input.read()
         if (next < 0) return if (output.size() == 0) null else output.toByteArray().toString(Charsets.UTF_8)
         if (next == 10) return output.toByteArray().toString(Charsets.UTF_8)
-        if (next == 13) continue
-        if (output.size() >= maxBytes) throw BoundedLineTooLongException(maxBytes)
-        output.write(next)
+        totalRead++
+        if (totalRead > maxBytes) throw BoundedLineTooLongException(maxBytes)
+        if (next != 13) output.write(next)
     }
+}
 }
 
 object TvHandoffClient {
