@@ -46,7 +46,6 @@ internal class SystemFirstSupplementalTrustManager(
     }
 
     override fun getAcceptedIssuers(): Array<X509Certificate> = mergedIssuers.copyOf()
-    }
 }
 
 internal object UpdateTls {
