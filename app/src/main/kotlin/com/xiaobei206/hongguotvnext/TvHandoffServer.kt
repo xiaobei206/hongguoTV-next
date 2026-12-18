@@ -256,6 +256,10 @@ class TvHandoffServer(context: Context) {
                 webServer.reuseAddress = true
                 webServer.bind(InetSocketAddress(WEB_HANDOFF_PORT))
                 webServerSocket = webServer
+                if (!started.get()) {
+                    runCatching { webServer.close() }
+                    return@execute
+                }
                 webListening = true
                 serverDebug { "web_http_bound port=" + webServer.localPort + " short_code=" + shortCode }
                 while (!webServer.isClosed) {
@@ -809,7 +813,7 @@ class TvHandoffServer(context: Context) {
 
     private fun writeWebHtml(socket: Socket, transferId: String, payload: JSONObject, status: Int) {
         val encoded = Base64.encodeToString(payload.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val html = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>红果 TV 接力回执</title><body style="font:16px system-ui;padding:24px;background:#111;color:#eee"><h2 id="title">正在接收电视回执…</h2><p id="message">此页只传递剧集信息，没有传输视频流。</p><script>(function(){try{var b=atob('$encoded');var bytes=Uint8Array.from(b,function(c){return c.charCodeAt(0)});var data=JSON.parse(new TextDecoder().decode(bytes));var result={type:'beixiaoguo-handoff-ack',transferId:data.transferId||'',ack:data};document.getElementById('title').textContent=data.accepted&&data.state==='playing'?'电视已开始播放':'电视未确认播放';document.getElementById('message').textContent=data.message||'接力已处理';if(window.opener){window.opener.postMessage(result,'*');setTimeout(function(){window.close()},300)} }catch(e){document.getElementById('title').textContent='接力回执解析失败';document.getElementById('message').textContent='请检查电视和浏览器版本。'}})();</script></body>"""
+        val html = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>红果 TV 接力回执</title><body style="font:16px system-ui;padding:24px;background:#111;color:#eee"><h2 id="title">正在接收电视回执…</h2><p id="message">此页只传递剧集信息，没有传输视频流。</p><script>(function(){try{var b=atob('$encoded');var bytes=Uint8Array.from(b,function(c){return c.charCodeAt(0)});var data=JSON.parse(new TextDecoder().decode(bytes));var result={type:data.type==='device_info_ack'?'beixiaoguo-device-info':'beixiaoguo-handoff-ack',transferId:data.transferId||'',ack:data};document.getElementById('title').textContent=data.accepted&&data.state==='playing'?'电视已开始播放':'电视未确认播放';document.getElementById('message').textContent=data.message||'接力已处理';if(window.opener){window.opener.postMessage(result,'*');setTimeout(function(){window.close()},300)} }catch(e){document.getElementById('title').textContent='接力回执解析失败';document.getElementById('message').textContent='请检查电视和浏览器版本。'}})();</script></body>"""
         val bytes = html.toByteArray(Charsets.UTF_8)
         val statusText = if (status == 200) "OK" else "Bad Request"
         val headers = "HTTP/1.1 " + status + " " + statusText + "\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + bytes.size + "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"
