@@ -17,6 +17,7 @@ import java.net.URLDecoder
 import com.xiaobei206.hongguotvnext.cast.BoundedLineTooLongException
 import com.xiaobei206.hongguotvnext.cast.RelayDeviceNames
 import com.xiaobei206.hongguotvnext.cast.readBoundedUtf8Line
+import com.xiaobei206.hongguotvnext.cast.sanitizeHandoffTransferId
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
