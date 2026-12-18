@@ -211,6 +211,7 @@ internal object AppUpdateManager {
                 BufferedOutputStream(FileOutputStream(temporary)).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
+                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("更新下载已取消")
                         val count = input.read(buffer)
                         if (count < 0) break
                         downloaded += count
@@ -227,6 +228,9 @@ internal object AppUpdateManager {
                     }
                     output.flush()
                 }
+            }
+            if (declaredSize > 0L && downloaded != declaredSize) {
+                throw IOException("APK 下载不完整：收到 $downloaded / $declaredSize 字节")
             }
             if (downloaded <= 0L) throw IOException("下载到的 APK 文件为空")
             val actualHash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }

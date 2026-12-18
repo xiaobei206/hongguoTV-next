@@ -117,6 +117,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
@@ -447,7 +449,7 @@ class MainActivity : ComponentActivity() {
         tvApp.model?.let { model ->
             model.player.leaveApp()
             model.saveSession(model.session())
-            model.flush()
+            model.flush(timeoutMs = 250L)
         }
         super.onStop()
     }
@@ -1283,7 +1285,8 @@ private fun DetailScreen(
     onSelectSeason: (String) -> Unit,
     onPlay: (String, Int, Double) -> Unit
 ) {
-    val page = model.seriesPage(seriesId)
+    val page = remember(model, seriesId) { model.seriesEntry(seriesId) }
+    LaunchedEffect(model, seriesId) { model.seriesPage(seriesId) }
     val series = page.series
     val title = series?.title ?: model.history.get(seriesId)?.title?.ifBlank { null } ?: "影视详情"
     val cover = series?.coverUrl.orEmpty().ifBlank { model.history.get(seriesId)?.cover.orEmpty() }
@@ -1638,6 +1641,15 @@ private fun DeviceScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    var localIps by remember(server) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(server) {
+        localIps = withContext(Dispatchers.IO) { server?.localIpv4Addresses().orEmpty() }
+    }
+    val webPortText = when {
+        server == null -> "未启动"
+        server.isWebListening -> "${TvHandoffServer.WEB_HANDOFF_PORT}（监听中）"
+        else -> "${TvHandoffServer.WEB_HANDOFF_PORT}（未监听）"
+    }
     var name by remember(server?.displayName) { mutableStateOf(server?.displayName.orEmpty()) }
     val lastOutbound = remember(context) { com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord.load(context) }
     val lastInbound = remember(context) { com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord.loadInbound(context) }
@@ -1655,7 +1667,7 @@ private fun DeviceScreen(
             color = TvText,
         )
         Text(
-            "网页直连端口：${TvHandoffServer.WEB_HANDOFF_PORT}  ·  电视 IP：${server?.localIpv4Addresses()?.joinToString(" / ")?.ifBlank { "请检查 Wi-Fi" } ?: "—"}",
+            "网页直连端口：$webPortText  ·  电视 IP：${localIps.joinToString(" / ").ifBlank { "请检查 Wi-Fi" }}",
             fontSize = 17.sp,
             color = TvText,
         )
@@ -1939,17 +1951,24 @@ private fun SettingsScreen(
         updateStatus = "准备下载 v${info.version}…"
         val finished = java.util.concurrent.atomic.AtomicBoolean(false)
         scope.launch {
-            val result = runCatching {
-                withContext(Dispatchers.IO) {
-                    AppUpdateManager.downloadAndVerify(context, info) { progress ->
-                        scope.launch {
-                            if (!finished.get()) {
-                                updateProgress = progress
-                                updateStatus = "正在下载 v${info.version} · $progress%"
+            val result: Result<File> = try {
+                Result.success(
+                    runInterruptible(Dispatchers.IO) {
+                        AppUpdateManager.downloadAndVerify(context, info) { progress ->
+                            scope.launch {
+                                if (!finished.get()) {
+                                    updateProgress = progress
+                                    updateStatus = "正在下载 v${info.version} · $progress%"
+                                }
                             }
                         }
-                    }
-                }
+                    },
+                )
+            } catch (e: CancellationException) {
+                finished.set(true)
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
             }
             finished.set(true)
             result.onSuccess { file ->

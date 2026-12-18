@@ -36,12 +36,16 @@ internal class SystemFirstSupplementalTrustManager(
         }
     }
 
-    override fun getAcceptedIssuers(): Array<X509Certificate> {
+    private val mergedIssuers: Array<X509Certificate> by lazy {
         val issuers = systemTrustManager.acceptedIssuers + supplementalTrustManager.acceptedIssuers
-        return issuers.distinctBy { certificate ->
-            MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
-                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val digest = MessageDigest.getInstance("SHA-256")
+        issuers.distinctBy { certificate ->
+            digest.reset()
+            digest.digest(certificate.encoded).joinToString("") { "%02x".format(it.toInt() and 0xff) }
         }.toTypedArray()
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = mergedIssuers.copyOf()
     }
 }
 
