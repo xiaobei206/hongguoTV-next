@@ -1,8 +1,10 @@
-## 当前正式版本：v0.1.68 · OpenHongGuo SDK v1.1.3
+## 当前正式版本：v0.1.69 · OpenHongGuo SDK v1.1.3
 
-- 修复方案 A 在暂停/切后台超过一次轮询间隔后丢失队列等待器的问题；暂停、缓冲时等待器保留，恢复播放后按有效片尾提前量入队。
-- 统一 near_end 队列提前量和状态文案，避免下一集同时被 RAM 正文预取与 Media3 队列读取；跨季切入时回收旧季预热 URI。
-- 保留自有 OpenHongGuo v1.1.3、CENC/Range、Media3、API 23、NYHS-360A 定向 SurfaceView/同步队列策略及正式签名校验。真实电视连续播放仍需目标设备验收。
+- 修复未知总长度媒体的定长 Range 读取触及真实 EOF 时误报下载中断，并预编译 Content-Range 解析规则。
+- 强化 CENC subsample 样本边界和 stsc 首块校验；修复 Feed 取消/重开时旧协程清理新加载状态的竞态。
+- 收紧封面内存压力处理和临时文件清理；加固 JSON 持久化回退、接力 IPv6 scope、设备信息名称回填及网页 transferId 边界。
+- 诊断发送防连点、匿名设备切换生命周期、更新下载取消分类、安装器会话清理与详情季卡滚动重组均已加固。
+- 保留 Android 6 / API 23、单 ExoPlayer、纯 RAM 媒体缓存、华为 NYHS-360A 定向 SurfaceView 与现有网页直连接力协议。自动化通过不替代目标电视实机验收。
 
 ### v0.1.67 候选修复
 
