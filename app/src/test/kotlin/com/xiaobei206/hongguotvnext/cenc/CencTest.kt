@@ -492,4 +492,40 @@ class SplitMix(seed: Long) {
         z = (z xor (z shr 27)) * 0x94d049bb133111ebuL
         return z xor (z shr 31)
     }
+
+@Test
+    fun rejectsSubsampleRangesThatExceedTheSampleSize() {
+        val sample = TestFile(Info.SENC_SUBSAMPLES)
+        val malformed = sample.file.copyOf()
+        val marker = "senc".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("senc box not found")
+        // Box type offset + 20 is the first sample's subsample count; +22 is its clear-byte count.
+        malformed[boxTypeAt + 22] = 0xff.toByte()
+        malformed[boxTypeAt + 23] = 0xff.toByte()
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
+
+    @Test
+    fun rejectsStscTableWhoseFirstEntryDoesNotStartAtChunkOne() {
+        val sample = TestFile(Info.SENC)
+        val malformed = sample.file.copyOf()
+        val marker = "stsc".toByteArray(Charsets.US_ASCII)
+        val boxTypeAt = (0..malformed.size - marker.size)
+            .firstOrNull { offset -> marker.indices.all { malformed[offset + it] == marker[it] } }
+            ?: throw AssertionError("stsc box not found")
+        malformed[boxTypeAt + 15] = 2
+        val fetch = Fetch { offset, length ->
+            malformed.copyOfRange(offset.toInt(), (offset + length).toInt())
+        }
+        assertThrows(CencException::class.java) {
+            Layout.open(malformed.size.toLong(), sample.key, fetch)
+        }
+    }
 }
