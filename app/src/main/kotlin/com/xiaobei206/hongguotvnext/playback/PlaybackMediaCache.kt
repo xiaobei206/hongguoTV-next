@@ -69,7 +69,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
 
     private val appContext = context.applicationContext
     private val memoryLock = Any()
-    private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32, 0.75f, true)
+    private val chunks = LinkedHashMap<ChunkKey, RamChunk>(32)
     // Bounded priority tiers avoid scanning the full cache when evicting.
     private val priorityBuckets = Array(11) { LinkedHashSet<ChunkKey>() }
     private val chunkKeysByUri = HashMap<String, HashSet<ChunkKey>>()

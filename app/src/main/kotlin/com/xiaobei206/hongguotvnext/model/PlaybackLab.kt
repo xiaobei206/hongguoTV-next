@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 
 enum class PlaybackLabPreset(
     val id: String,
@@ -186,5 +185,4 @@ class PlaybackLabStore(dataDir: File) {
     }
 
     fun flush(timeoutMs: Long? = null) = storage.flush(timeoutMs)
-}
 }
