@@ -539,7 +539,11 @@ class Player internal constructor(
         sameQualityCodecFallbackTried = false
         preferAvcForCurrentEpisode = false
         val sp = page
-        if (sp != null && state == PlayerState.Playing && !paused && isPresented) prefetch(sp)
+        if (sp != null && state == PlayerState.Playing && !paused && isPresented) {
+            prefetch(sp)
+        } else if (app.playbackLab.config.prewarmEnabled) {
+            prewarmNeedsResume = true
+        }
     }
 
     fun chooseSleep(s: Sleep) {
