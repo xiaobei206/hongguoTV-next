@@ -264,7 +264,7 @@ internal object AppUpdateManager {
             return destination
         } catch (error: Throwable) {
             temporary.delete()
-            if (containsNetworkFailure(error)) {
+            if (error !is java.io.InterruptedIOException && containsNetworkFailure(error)) {
                 recordNetworkFailure("release_apk_download_stream", response.finalUrl, error)
             }
             throw error
@@ -444,6 +444,9 @@ internal object AppUpdateManager {
 
     private fun submitPackageInstallerSession(context: Context, apkFile: File): Int {
         val installer = context.packageManager.packageInstaller
+        val previousSessionId = context.getSharedPreferences(INSTALL_PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_SESSION_ID, -1)
+        if (previousSessionId >= 0) runCatching { installer.abandonSession(previousSessionId) }
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             setSize(apkFile.length())
