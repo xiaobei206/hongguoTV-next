@@ -2,6 +2,9 @@ package com.xiaobei206.hongguotvnext.model
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -74,5 +77,53 @@ class FeedTest {
         assertEquals(1, feed.cards.size)
         assertFalse(feed.more)
         assertFalse(feed.loading)
+    }
+
+@Test
+    fun refreshStartsAnUninitializedEmptyFeed() = runTest {
+        val feed = Feed(this) { FeedPage(listOf(Card(id = "refreshed", title = "Refreshed")), more = false) }
+        feed.refresh(merging = false)
+        assertTrue(feed.started)
+        assertFalse(feed.wantsMore)
+    }
+
+    @Test
+    fun cancelledOldLoadCannotClearTheNewLoadsLoadingState() = runTest {
+        var calls = 0
+        val oldStarted = CompletableDeferred<Unit>()
+        val releaseOldFinally = CompletableDeferred<Unit>()
+        val newStarted = CompletableDeferred<Unit>()
+        val releaseNewFetch = CompletableDeferred<Unit>()
+        val feed = Feed(this) {
+            calls++
+            if (calls == 1) {
+                oldStarted.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { releaseOldFinally.await() }
+                }
+            } else {
+                newStarted.complete(Unit)
+                releaseNewFetch.await()
+                FeedPage(listOf(Card(id = "new", title = "New")), more = false)
+            }
+        }
+
+        feed.loadMore()
+        runCurrent()
+        oldStarted.await()
+        feed.cancelPending()
+        feed.loadMore()
+        runCurrent()
+        newStarted.await()
+        assertTrue(feed.loading)
+        releaseOldFinally.complete(Unit)
+        runCurrent()
+        assertTrue("The old cancelled Job must not clear the new load state", feed.loading)
+        releaseNewFetch.complete(Unit)
+        runCurrent()
+        assertFalse(feed.loading)
+        assertEquals(listOf("new"), feed.cards.map { it.id })
     }
 }
