@@ -656,7 +656,6 @@ private fun addSamples(t: Track, stsc: List<Long>): List<Sample> {
     if (k != t.sizes.size) throw CencException("cenc: chunks hold $k of ${t.sizes.size} samples")
     return out
 }
-}
 
 // MARK: - Boxes
 
@@ -689,7 +688,6 @@ internal class Box(val buf: Buffer, val at: Int, val bodyAt: Int, val end: Int, 
             val endLong = at.toLong() + size
             if (endLong > limit.toLong() || endLong > Int.MAX_VALUE) return null
             return Box(buf, at, at + hdr, endLong.toInt(), fourCC(buf.bytes, at + 4))
-        }
         }
     }
 

@@ -850,7 +850,6 @@ internal fun readBoundedUtf8Line(input: InputStream, maxBytes: Int): String? {
         if (next != 13) output.write(next)
     }
 }
-}
 
 object TvHandoffClient {
 

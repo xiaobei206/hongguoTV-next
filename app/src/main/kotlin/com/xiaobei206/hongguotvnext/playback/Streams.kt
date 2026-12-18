@@ -286,7 +286,6 @@ internal fun totalSize(headers: Map<String, List<String>>): Long? {
     val match = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""").matchEntire(contentRange) ?: return null
     return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
 }
-}
 
 /**
  * CencDataSource reads an episode registered with [StreamRegistry]: each
