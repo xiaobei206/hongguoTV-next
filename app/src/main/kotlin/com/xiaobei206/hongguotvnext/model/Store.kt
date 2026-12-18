@@ -12,7 +12,12 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+
+private val sharedStoreWriter = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "hongguotv-store").apply { isDaemon = true }
+}
 
 /**
  * JSONFile keeps a value in a JSON file. The value itself belongs to its
@@ -24,7 +29,7 @@ class JSONFile<T : Any>(
     private val encode: (T) -> String,
     private val decode: (String) -> T,
 ) {
-    private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "kaixinguo-store").apply { isDaemon = true } }
+    private val writer = sharedStoreWriter
     private val pending = AtomicReference<T?>(null)
 
     /**
@@ -47,8 +52,9 @@ class JSONFile<T : Any>(
     }
 
     /** Waits until every value saved so far is on disk, as the app goes to the background. */
-    fun flush() {
-        writer.submit {}.get()
+    fun flush(timeoutMs: Long? = null) {
+        if (timeoutMs == null) writer.submit {}.get()
+        else runCatching { writer.submit {}.get(timeoutMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS) }
     }
 
     private fun write(x: T) {
@@ -92,7 +98,7 @@ class JSONStore<T>(
 
     fun save(list: List<T>) = json.save(list)
 
-    fun flush() = json.flush()
+    fun flush(timeoutMs: Long? = null) = json.flush(timeoutMs)
 }
 
 /** Go's zero time, which the macOS app writes for a time it never set. */
@@ -189,7 +195,7 @@ class History(dir: File) {
         store.save(list)
     }
 
-    fun flush() = store.flush()
+    fun flush(timeoutMs: Long? = null) = store.flush(timeoutMs)
 }
 
 /**
@@ -271,5 +277,5 @@ class Favorites(dir: File) {
     val cards: List<Card>
         get() = list.map { Card(it.seriesID, it.title, it.cover, episodeCount(it.episodes), episodes = it.episodes) }
 
-    fun flush() = store.flush()
+    fun flush(timeoutMs: Long? = null) = store.flush(timeoutMs)
 }

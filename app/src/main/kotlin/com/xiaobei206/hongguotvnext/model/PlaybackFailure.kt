@@ -114,7 +114,7 @@ data class PlaybackFailure(
     val events: List<SdkApiTrace>,
 ) {
     val canRefreshDevice: Boolean
-        get() = sdkCode == ErrorCode.ANONYMOUS_LIMITED.name || sdkCode == ErrorCode.DEVICE_REJECTED.name
+        get() = sdkCode == ErrorCode.ANONYMOUS_LIMITED.name || sdkCode == ErrorCode.DEVICE_REJECTED.name || serverBusinessCode == "110001"
 
     fun toReport(): String = buildString {
         appendLine("红果 TV Next 播放故障诊断")

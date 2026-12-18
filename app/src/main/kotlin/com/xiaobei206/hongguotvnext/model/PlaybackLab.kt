@@ -167,29 +167,24 @@ data class PlaybackLabStats(
 )
 
 class PlaybackLabStore(dataDir: File) {
-    private val file = File(dataDir, "playback-lab.json")
-    var config by mutableStateOf(load())
+    private val storage = JSONFile(
+        File(dataDir, "playback-lab.json"),
+        encode = { it.toJson().toString() },
+        decode = { raw ->
+            runCatching { PlaybackLabConfig.fromJson(JSONObject(raw)) }
+                .getOrDefault(PlaybackLabConfig())
+                .normalized()
+        },
+    )
+    var config by mutableStateOf(storage.load() ?: PlaybackLabConfig())
         private set
-
-    private fun load(): PlaybackLabConfig = runCatching {
-        if (file.isFile) PlaybackLabConfig.fromJson(JSONObject(file.readText(Charsets.UTF_8)))
-        else PlaybackLabConfig()
-    }.getOrDefault(PlaybackLabConfig()).normalized()
 
     fun update(next: PlaybackLabConfig) {
         val safe = next.normalized()
         config = safe
-        runCatching {
-            file.parentFile?.mkdirs()
-            val temp = File(file.parentFile, file.name + ".tmp")
-            FileOutputStream(temp).use { output ->
-                output.write(safe.toJson().toString().toByteArray(Charsets.UTF_8))
-                output.fd.sync()
-            }
-            if (!temp.renameTo(file)) {
-                temp.copyTo(file, overwrite = true)
-                temp.delete()
-            }
-        }
+        storage.save(safe)
     }
+
+    fun flush(timeoutMs: Long? = null) = storage.flush(timeoutMs)
+}
 }

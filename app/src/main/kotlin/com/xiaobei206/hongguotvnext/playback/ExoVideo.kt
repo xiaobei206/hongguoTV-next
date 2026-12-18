@@ -78,7 +78,7 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
                         else -> playbackState.toString()
                     }}"
                 }
-                if (playbackState == Player.STATE_ENDED) listener?.ended()
+                if (playbackState == Player.STATE_ENDED && exo.mediaItemCount > 0 && exo.currentMediaItemIndex >= exo.mediaItemCount - 1) listener?.ended()
             }
 
             override fun onIsLoadingChanged(isLoading: Boolean) {

@@ -87,6 +87,7 @@ class Feed(
         val fetch = fetch ?: return
         if (loading || (started && !stale && !more)) return
         if (error != null && System.nanoTime() - errorAt < 5_000_000_000L) return
+        cancelScheduledRetry()
         val wasStarted = started
         loading = true
         started = true
@@ -148,8 +149,16 @@ class Feed(
         retrying = false
     }
 
+    private fun cancelScheduledRetry() {
+        retryJob?.cancel()
+        retryJob = null
+        retrying = false
+    }
+
     /** Fetches again after an error, now. */
     fun retry() {
+        cancelScheduledRetry()
+        if (loading) return
         tries = 0
         error = null
         loadMore()
@@ -163,10 +172,12 @@ class Feed(
     suspend fun refresh(merging: Boolean) {
         val fetch = fetch ?: return
         if (loading) return
+        cancelScheduledRetry()
         loading = true
         try {
             val p = fetch("")
             val had = cards.isNotEmpty()
+            val wasStale = stale
             val oldCursor = cursor
             val oldMore = more
             if (merging) {
@@ -178,7 +189,7 @@ class Feed(
             error = null
             tries = 0
             add(p)
-            if (merging && had) {
+            if (merging && had && !wasStale) {
                 // The grid goes on from where it had got to, not from the
                 // fresh page's second.
                 cursor = oldCursor

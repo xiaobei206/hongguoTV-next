@@ -508,6 +508,7 @@ class Player internal constructor(
 
     /** Plays at r from now on, for the episodes after too. */
     fun chooseSpeed(r: Float) {
+        if (r != DOUBLE_RATE && doubleSpeed == DoubleSpeed.LOCKED) doubleSpeed = DoubleSpeed.OFF
         speed = r
         video.speed = r
     }
@@ -580,6 +581,11 @@ class Player internal constructor(
         if (watch != null && watch.episode == n && !watch.finished) from = maxOf(from, watch.position - 3)
         from = from.coerceAtLeast(0.0)
 
+        clearQueuedNext("正在更换匿名设备，已暂停预排")
+        prefetchJob?.cancel()
+        prefetchJob = null
+        queueJob?.cancel()
+        queueJob = null
         val token = ++gen
         pending = false
         state = PlayerState.ResettingDevice
@@ -1251,6 +1257,7 @@ class Player internal constructor(
     /** On to the next episode, or the next season's first, unless the sleep timer stops here. */
     internal fun ended() {
         val sp = page ?: return
+        clearQueuedNext("本集结束，已清除队尾预排")
         episodeID = "" // the pause that follows the end is no progress
         record(sp, number, 0.0, 0.0, finished = true)
         if (sleep == Sleep.EndOfEpisode) {

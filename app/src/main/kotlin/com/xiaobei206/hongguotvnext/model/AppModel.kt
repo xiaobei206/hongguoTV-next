@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.io.File
+import java.util.LinkedHashMap
 
 /**
  * AppModel is the state the app shows. It belongs to the main thread: its
@@ -44,7 +45,7 @@ class AppModel(
 
     // The catalog.
     val home = Feed(scope, discover(catalog))
-    private val feeds = HashMap<String, Feed>()
+    private val feeds = LinkedHashMap<String, Feed>(16, 0.75f, true)
     var rankContents by mutableStateOf(emptyList<RankContent>())
         private set
 
@@ -115,10 +116,16 @@ class AppModel(
         feeds.values.forEach(Feed::cancelPending)
     }
 
-    fun flush() {
-        history.flush()
-        favorites.flush()
-        sessions.flush()
+    fun flush(timeoutMs: Long? = null) {
+        if (timeoutMs == null) {
+            history.flush()
+            favorites.flush()
+            playbackLab.flush()
+            sessions.flush()
+        } else {
+            // A single barrier on the shared FIFO writer also drains earlier history/favorite snapshots.
+            sessions.flush(timeoutMs)
+        }
     }
 
     fun updatePlaybackLabConfig(next: PlaybackLabConfig) {
@@ -169,8 +176,18 @@ class AppModel(
         player.play(p.seriesID, p.episode, start, paused = !p.playing)
     }
 
-    /** The feed of key, made with make the first time. */
-    private fun feed(key: String, make: () -> Feed): Feed = feeds.getOrPut(key, make)
+    /** The feed of key, made with make the first time; search history is bounded. */
+    private fun feed(key: String, make: () -> Feed): Feed {
+        feeds[key]?.let { return it }
+        val created = make()
+        feeds[key] = created
+        while (feeds.size > 32) {
+            val victim = feeds.keys.firstOrNull { it.startsWith("search:") && it != key }
+                ?: feeds.keys.first()
+            feeds.remove(victim)?.cancelPending()
+        }
+        return created
+    }
 
     // MARK: - 排行榜
 
@@ -319,6 +336,7 @@ class AppModel(
     fun seriesEntry(id: String): SeriesPage = series.getOrPut(id) { SeriesPage(id) }
 
     fun loadSeries(sp: SeriesPage) {
+        if (sp.loading) return
         sp.loading = true
         sp.error = null
         val id = sp.id
