@@ -460,40 +460,7 @@ private fun encrypt(plain: ByteArray, iv: ByteArray, subs: List<Pair<Int, Int>>,
         at += len
     }
     return out
-}
-
-private fun cat(parts: List<ByteArray>): ByteArray {
-    val out = ByteArrayOutputStream()
-    for (p in parts) out.write(p)
-    return out.toByteArray()
-}
-
-private fun ascii(s: String) = s.toByteArray(Charsets.US_ASCII)
-
-private fun bytes(vararg b: Int) = ByteArray(b.size) { b[it].toByte() }
-
-private fun box(type: String, body: ByteArray) = u32(8 + body.size) + ascii(type) + body
-
-private fun fullBox(type: String, body: ByteArray, version: Int = 0, flags: Int = 0) =
-    box(type, bytes(version, flags shr 16 and 0xff, flags shr 8 and 0xff, flags and 0xff) + body)
-
-private fun u16(v: Int) = bytes(v shr 8 and 0xff, v and 0xff)
-
-private fun u32(v: Int) = bytes(v ushr 24 and 0xff, v shr 16 and 0xff, v shr 8 and 0xff, v and 0xff)
-
-/** SplitMix is a small seeded generator, so the samples are the same on every run. */
-class SplitMix(seed: Long) {
-    private var state = seed.toULong()
-
-    fun next(): ULong {
-        state += 0x9e3779b97f4a7c15uL
-        var z = state
-        z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9uL
-        z = (z xor (z shr 27)) * 0x94d049bb133111ebuL
-        return z xor (z shr 31)
-    }
-
-@Test
+    @Test
     fun rejectsSubsampleRangesThatExceedTheSampleSize() {
         val sample = TestFile(Info.SENC_SUBSAMPLES)
         val malformed = sample.file.copyOf()
@@ -528,4 +495,37 @@ class SplitMix(seed: Long) {
             Layout.open(malformed.size.toLong(), sample.key, fetch)
         }
     }
+}
+
+private fun cat(parts: List<ByteArray>): ByteArray {
+    val out = ByteArrayOutputStream()
+    for (p in parts) out.write(p)
+    return out.toByteArray()
+}
+
+private fun ascii(s: String) = s.toByteArray(Charsets.US_ASCII)
+
+private fun bytes(vararg b: Int) = ByteArray(b.size) { b[it].toByte() }
+
+private fun box(type: String, body: ByteArray) = u32(8 + body.size) + ascii(type) + body
+
+private fun fullBox(type: String, body: ByteArray, version: Int = 0, flags: Int = 0) =
+    box(type, bytes(version, flags shr 16 and 0xff, flags shr 8 and 0xff, flags and 0xff) + body)
+
+private fun u16(v: Int) = bytes(v shr 8 and 0xff, v and 0xff)
+
+private fun u32(v: Int) = bytes(v ushr 24 and 0xff, v shr 16 and 0xff, v shr 8 and 0xff, v and 0xff)
+
+/** SplitMix is a small seeded generator, so the samples are the same on every run. */
+class SplitMix(seed: Long) {
+    private var state = seed.toULong()
+
+    fun next(): ULong {
+        state += 0x9e3779b97f4a7c15uL
+        var z = state
+        z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9uL
+        z = (z xor (z shr 27)) * 0x94d049bb133111ebuL
+        return z xor (z shr 31)
+    }
+
 }
