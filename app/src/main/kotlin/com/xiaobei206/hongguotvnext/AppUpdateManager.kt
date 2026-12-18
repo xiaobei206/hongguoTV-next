@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.URL
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -30,6 +31,7 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class AppUpdateInfo(
     val version: String,
@@ -46,6 +48,34 @@ internal enum class UpdateInstallResult {
     INSTALL_PERMISSION_SETTINGS_OPENED,
     SESSION_SUBMITTED,
     FALLBACK_REQUIRED,
+}
+
+internal class InterruptibleDisconnectGuard(
+    private val ownerThread: Thread = Thread.currentThread(),
+    private val disconnect: () -> Unit,
+) : AutoCloseable {
+    private val active = AtomicBoolean(true)
+    private val monitorThread = Thread({
+        try {
+            while (active.get()) {
+                if (ownerThread.isInterrupted) {
+                    if (active.compareAndSet(true, false)) runCatching { disconnect() }
+                    return@Thread
+                }
+                Thread.sleep(25L)
+            }
+        } catch (_: InterruptedException) {
+            // close() interrupts the monitor so it exits without waiting for another poll.
+        }
+    }, "hongguotv-update-disconnect-watch").apply {
+        isDaemon = true
+        start()
+    }
+
+    override fun close() {
+        active.set(false)
+        monitorThread.interrupt()
+    }
 }
 
 internal object AppUpdateManager {
@@ -198,6 +228,7 @@ internal object AppUpdateManager {
 
         val response = openGithubResponse(context, update.apkUrl, "application/octet-stream", "release_apk_download")
         val connection = response.connection
+        val disconnectGuard = InterruptibleDisconnectGuard { connection.disconnect() }
 
         try {
             val status = connection.responseCode
@@ -264,11 +295,13 @@ internal object AppUpdateManager {
             return destination
         } catch (error: Throwable) {
             temporary.delete()
-            if (error !is java.io.InterruptedIOException && containsNetworkFailure(error)) {
+            val normalized = normalizeCancellationIo(error)
+            if (normalized === error && error !is InterruptedIOException && containsNetworkFailure(error)) {
                 recordNetworkFailure("release_apk_download_stream", response.finalUrl, error)
             }
-            throw error
+            throw normalized
         } finally {
+            disconnectGuard.close()
             connection.disconnect()
         }
     }
@@ -753,6 +786,7 @@ internal object AppUpdateManager {
                 sslSocketFactory = UpdateTls.sslSocketFactory(context)
                 hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
             }
+            val disconnectGuard = InterruptibleDisconnectGuard { connection.disconnect() }
             try {
                 val status = connection.responseCode
                 if (status in setOf(301, 302, 303, 307, 308)) {
@@ -782,11 +816,24 @@ internal object AppUpdateManager {
                 )
                 return OpenedGithubConnection(connection, currentUrl, redirects)
             } catch (error: Exception) {
-                recordNetworkFailure(stage, currentUrl, error)
+                val normalized = normalizeCancellationIo(error)
+                if (normalized === error && !(error is InterruptedIOException && Thread.currentThread().isInterrupted)) recordNetworkFailure(stage, currentUrl, error)
                 connection.disconnect()
-                throw error
+                throw normalized
+            } finally {
+                disconnectGuard.close()
             }
         }
+    }
+
+    private fun normalizeCancellationIo(error: Throwable): Throwable {
+        if (Thread.currentThread().isInterrupted &&
+            error !is InterruptedIOException &&
+            error !is java.util.concurrent.CancellationException
+        ) {
+            return InterruptedIOException("更新请求已取消").apply { initCause(error) }
+        }
+        return error
     }
 
     private fun recordNetworkFailure(stage: String, url: URL, error: Throwable) {
@@ -815,6 +862,7 @@ internal object AppUpdateManager {
         stage: String,
     ): String {
         val response = openGithubResponse(context, url, accept, stage)
+        val disconnectGuard = InterruptibleDisconnectGuard { response.connection.disconnect() }
         try {
             val output = ByteArrayOutputStream()
             response.connection.inputStream.use { input ->
@@ -828,9 +876,11 @@ internal object AppUpdateManager {
             }
             return String(output.toByteArray(), Charsets.UTF_8)
         } catch (error: IOException) {
-            recordNetworkFailure(stage + "_body", response.finalUrl, error)
-            throw error
+            val normalized = normalizeCancellationIo(error)
+            if (normalized === error && !(error is InterruptedIOException && Thread.currentThread().isInterrupted)) recordNetworkFailure(stage + "_body", response.finalUrl, error)
+            throw normalized
         } finally {
+            disconnectGuard.close()
             response.connection.disconnect()
         }
     }

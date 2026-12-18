@@ -10,8 +10,6 @@ import com.xiaobei206.hongguotvnext.cast.TvHandoffResultRecord
 import com.xiaobei206.hongguotvnext.cast.isSelfHandoffService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.ArrayDeque
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
@@ -99,7 +97,7 @@ internal object HandoffSelfCheck {
             queuedOrResolving.remove(key)
             decrementPending(pendingResolves)
             resolveSignal.release()
-            if (accepting || resolveQueue.isNotEmpty()) pumpNextResolveLocked()
+            if (accepting) pumpNextResolveLocked()
         }
 
         pumpNextResolveLocked = {
@@ -241,7 +239,14 @@ internal object HandoffSelfCheck {
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             } finally {
-                synchronized(resolveLock) { accepting = false }
+                synchronized(resolveLock) {
+                    accepting = false
+                    while (resolveQueue.isNotEmpty()) {
+                        val discarded = resolveQueue.removeFirst()
+                        queuedOrResolving.remove(discarded.key)
+                        decrementPending(pendingResolves)
+                    }
+                }
                 listeners.forEach { listener -> runCatching { manager.stopServiceDiscovery(listener) } }
                 resolveSignal.drainPermits()
                 val deadline = SystemClock.elapsedRealtime() + RESOLVE_GRACE_MS
@@ -253,13 +258,6 @@ internal object HandoffSelfCheck {
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                         break
-                    }
-                }
-                synchronized(resolveLock) {
-                    while (resolveQueue.isNotEmpty()) {
-                        val discarded = resolveQueue.removeFirst()
-                        queuedOrResolving.remove(discarded.key)
-                        decrementPending(pendingResolves)
                     }
                 }
                 if (multicastAcquired && multicastLock?.isHeld == true) {

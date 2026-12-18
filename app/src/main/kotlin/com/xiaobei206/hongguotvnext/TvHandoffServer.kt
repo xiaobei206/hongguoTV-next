@@ -747,7 +747,7 @@ class TvHandoffServer(context: Context) {
                     else -> ""
                 }
                 if (rejectMessage.isNotEmpty()) {
-                    writeWebReply(client, TvHandoffReply(request.transferId, false, rejectMessage, deviceId, state = if (rejectMessage.startsWith("重复")) "duplicate" else "rejected", displayName = displayName, seriesId = request.seriesId, seriesTitle = request.seriesTitle, episode = request.episode, positionMs = request.positionMs.coerceAtLeast(0L)))
+                    writeWebReply(client, TvHandoffReply(sanitizeHandoffTransferId(request.transferId), false, rejectMessage, deviceId, state = if (rejectMessage.startsWith("重复")) "duplicate" else "rejected", displayName = displayName, seriesId = request.seriesId, seriesTitle = request.seriesTitle, episode = request.episode, positionMs = request.positionMs.coerceAtLeast(0L)))
                     return
                 }
                 val reply = dispatchAndAwait(request, receiver ?: return, client)
@@ -755,7 +755,7 @@ class TvHandoffServer(context: Context) {
                 serverDebug { "web_handoff_replied remote=" + (client.inetAddress?.hostAddress ?: "unknown") + " transfer_fp=" + DebugCenter.shortFingerprint(transferId) + " accepted=" + reply.accepted + " state=" + reply.state }
             } catch (e: Exception) {
                 Log.w(TAG, "Browser handoff failed", e)
-                runCatching { writeWebReply(client, TvHandoffReply(transferId, false, "网页接力失败：" + (e.message ?: e.javaClass.simpleName), deviceId, state = "failed", displayName = displayName)) }
+                runCatching { writeWebReply(client, TvHandoffReply(sanitizeHandoffTransferId(transferId), false, "网页接力失败：" + (e.message ?: e.javaClass.simpleName), deviceId, state = "failed", displayName = displayName)) }
             }
         }
     }

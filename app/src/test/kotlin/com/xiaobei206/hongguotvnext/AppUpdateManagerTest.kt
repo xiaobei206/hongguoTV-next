@@ -1,6 +1,9 @@
 package com.xiaobei206.hongguotvnext
 
 import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert.assertEquals
 import org.junit.Assert.fail
 import org.junit.Assert.assertTrue
@@ -47,6 +50,36 @@ class AppUpdateManagerTest {
         assertEquals("permission-gated-download-then-saf", AppUpdateManager.exportDestinationForSdk(23))
         assertEquals("permission-gated-download-then-saf", AppUpdateManager.exportDestinationForSdk(28))
         assertEquals("media-store-downloads", AppUpdateManager.exportDestinationForSdk(29))
+    }
+
+    @Test
+    fun interruptingDownloadOwnerDisconnectsItsBlockedConnection() {
+        val ownerStarted = CountDownLatch(1)
+        val stopOwner = AtomicBoolean(false)
+        val owner = Thread {
+            ownerStarted.countDown()
+            while (!stopOwner.get()) {
+                java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1))
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        assertTrue(ownerStarted.await(1, TimeUnit.SECONDS))
+        val disconnected = CountDownLatch(1)
+        val guard = InterruptibleDisconnectGuard(owner) { disconnected.countDown() }
+        try {
+            owner.interrupt()
+            assertTrue(
+                "Connection disconnect must be triggered promptly after cancellation",
+                disconnected.await(1, TimeUnit.SECONDS),
+            )
+        } finally {
+            guard.close()
+            stopOwner.set(true)
+            owner.interrupt()
+            owner.join(1_000L)
+        }
     }
 
     private fun assertInvalid(value: String) {

@@ -80,6 +80,7 @@ import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.model.SdkDiagnostics
 import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -195,8 +196,8 @@ fun DiagnosticsScreen(
         if (sendingReport) return
         val snapshot = buildSnapshot()
         val selected = enabledCategories.toSet()
-        scope.launch {
-            sendingReport = true
+        sendingReport = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 transferState = "正在整理报告并搜索开心果手机…"
                 val result = try {
@@ -263,8 +264,8 @@ fun DiagnosticsScreen(
 
     fun runHandoffSelfCheck() {
         if (handoffCheckBusy) return
-        scope.launch {
-            handoffCheckBusy = true
+        handoffCheckBusy = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 transferState = "正在执行接力与局域网自检（扫描约 4 秒，随后探测 TCP）…"
                 val result = try {
