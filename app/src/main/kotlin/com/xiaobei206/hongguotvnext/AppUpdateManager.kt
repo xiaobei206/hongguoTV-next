@@ -817,7 +817,7 @@ internal object AppUpdateManager {
                 return OpenedGithubConnection(connection, currentUrl, redirects)
             } catch (error: Exception) {
                 val normalized = normalizeCancellationIo(error)
-                if (normalized === error && error !is InterruptedIOException) recordNetworkFailure(stage, currentUrl, error)
+                if (normalized === error && !(error is InterruptedIOException && Thread.currentThread().isInterrupted)) recordNetworkFailure(stage, currentUrl, error)
                 connection.disconnect()
                 throw normalized
             } finally {
@@ -877,7 +877,7 @@ internal object AppUpdateManager {
             return String(output.toByteArray(), Charsets.UTF_8)
         } catch (error: IOException) {
             val normalized = normalizeCancellationIo(error)
-            if (normalized === error && error !is InterruptedIOException) recordNetworkFailure(stage + "_body", response.finalUrl, error)
+            if (normalized === error && !(error is InterruptedIOException && Thread.currentThread().isInterrupted)) recordNetworkFailure(stage + "_body", response.finalUrl, error)
             throw normalized
         } finally {
             disconnectGuard.close()
