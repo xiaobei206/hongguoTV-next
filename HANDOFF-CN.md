@@ -1,6 +1,16 @@
-### 2026-12-19 · v0.1.73 Xiaomi E55A 画幅、RAM 与 CENC 热路径候选
+### 2026-12-19 · v0.1.74 P1 RAM 预算恢复与诊断修复候选
 
-- 版本目标：`0.1.73` / `versionCode 75`，保留 `minSdk 23`、Universal 三 ABI、默认 1080P、单 ExoPlayer 方案 A 与现有接力协议。
+- 版本目标：`0.1.74` / `versionCode 76`，基于已正式发布的 v0.1.73；不得改写或覆盖 v0.1.73 tag/Release/APK。
+- P1：移除 `PlaybackMediaCache.cachedEffectiveBudgetBytes` 跨调用缓存。预算在需要新建 chunk 或累计写入达到 1 MiB 时计算，避免瞬时内存压力让 RAM cache 永久停在 0；`ramTargetLimitMiB <= 0` 直接返回。
+- 推荐页副标题改为“每次启动在线获取 · 仅存内存”。
+- `MainActivity.onCreate()` 在读取渲染偏好与视频校准后立即同步 `tvApp.video.surfaceKind`；校准和 SurfaceView/TextureView 模式修改时也同步，避免接力冷启动的首条格式/解码日志报告错误表面类型。
+- 发版只在本版 Android CI、正式签名 APK、固定证书指纹、SHA-256 校验均通过后进行；以 `release: prepare v0.1.74 final` marker 触发正式发布工作流。小米 E55A Android 6.0.1 仍需实机验证内存压力恢复、首帧/画幅和持续切集。
+
+---
+
+### 2026-12-19 · v0.1.73 已正式发布：Xiaomi E55A 画幅、RAM 与 CENC 热路径
+
+- 正式发布版本：`0.1.73` / `versionCode 75`，Release 已生成，保留 `minSdk 23`、Universal 三 ABI、默认 1080P、单 ExoPlayer 方案 A 与现有接力协议。
 - 默认 100% 视频画幅自动使用 SurfaceView；可持久化切换 TextureView，以及自动/9:16/16:9 比例。视频校准不为默认值时普通设备自动退回 TextureView；目标 Huawei NYHS-360A 保留定向例外。
 - 封面和首页缓存改为纯 RAM，启动时后台清理旧 `covers/` 与 `home.json*`；播放历史的三秒心跳只标脏，暂停/切集/退出时持久化。收藏、会话和设置仍保留同步文件写入。
 - CENC 使用每线程 8 KiB scratch 按块原地解密；RAM chunk 以连续区间 O(1) 表示常规读取，出现空洞才升级 BitSet；StreamRegistry 限制最近 5 个流并对旧布局释放增加代次检查。
