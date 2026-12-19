@@ -360,7 +360,7 @@ class Player internal constructor(
         }
         state = PlayerState.Resolving
         sp.reveal(number)
-        record(sp, number, start, 0.0, finished = false)
+        record(sp, number, start, 0.0, finished = false, persist = false)
         loadDanmaku(sp.id, ep.id)
         val gen = gen
         val start = start
@@ -628,6 +628,8 @@ class Player internal constructor(
     fun leave() {
         isPresented = false
         if (inPictureInPicture) return
+        progress(persist = true)
+        app.history.persistNow()
         clearQueuedNext("离开播放器，已清除队尾预排")
         foregroundTargetEpisodeId = null
         prefetchJob?.cancel()
@@ -667,7 +669,8 @@ class Player internal constructor(
         playOnReturn = playing
         away = true
         video.pause()
-        progress()
+        progress(persist = true)
+        app.history.persistNow()
     }
 
     /** Plays the episode on as the viewer comes back to the app, if it played as they left. */
@@ -794,7 +797,8 @@ class Player internal constructor(
                 }
             }
             TimeControl.PAUSED -> {
-                progress()
+                progress(persist = true)
+                app.history.persistNow()
                 if (prefetchJob?.isActive == true) {
                     prefetchJob?.cancel()
                     prefetchJob = null
@@ -824,7 +828,7 @@ class Player internal constructor(
                         app.playbackLab.config.transitionMode == EpisodeTransitionMode.QUEUE
                     ) prefetch(sp)
                 }
-                progress()
+                progress(persist = false)
             }
         }
     }
@@ -1212,7 +1216,7 @@ class Player internal constructor(
         prefetchJob?.cancel()
         prefetchJob = null
         val previousPage = page
-        if (previousPage != null && this.episodeID.isNotEmpty()) record(previousPage, number, 0.0, 0.0, finished = true)
+        if (previousPage != null && this.episodeID.isNotEmpty()) record(previousPage, number, 0.0, 0.0, finished = true, persist = false)
         val previousUri = activeStreamUri
         if (previousUri != null && previousUri != queued.uri) streams.releaseMemory(previousUri)
         prefetchedStreams.remove(queued.episodeId)
@@ -1250,7 +1254,7 @@ class Player internal constructor(
 
         val nextPage = app.seriesEntry(queued.seriesId)
         nextPage.reveal(queued.number)
-        record(nextPage, queued.number, 0.0, 0.0, finished = false)
+        record(nextPage, queued.number, 0.0, 0.0, finished = false, persist = true)
         loadDanmaku(nextPage.id, queued.episodeId)
         queueStatus = "方案 A 已无缝切入第 ${queued.number} 集"
         playbackDebugLog { "queue: promoted ${queued.seriesId}#${queued.number} (${queued.episodeId})" }
@@ -1264,13 +1268,13 @@ class Player internal constructor(
         }
     }
 
-    private fun progress() {
+    private fun progress(persist: Boolean = false) {
         if (episodeID.isEmpty() || !video.hasItem) return
         val sp = page ?: return
         val t = video.position
         if (!t.isFinite() || t <= 0) return
         val d = video.duration
-        record(sp, number, t, if (d.isFinite()) d else 0.0, finished = false)
+        record(sp, number, t, if (d.isFinite()) d else 0.0, finished = false, persist = persist)
     }
 
     /** On to the next episode, or the next season's first, unless the sleep timer stops here. */
@@ -1304,7 +1308,14 @@ class Player internal constructor(
         }
     }
 
-    private fun record(sp: SeriesPage, n: Int, position: Double, duration: Double, finished: Boolean) {
+    private fun record(
+        sp: SeriesPage,
+        n: Int,
+        position: Double,
+        duration: Double,
+        finished: Boolean,
+        persist: Boolean = true,
+    ) {
         val s = sp.series ?: return
         app.history.record(
             Watch(
@@ -1312,6 +1323,7 @@ class Player internal constructor(
                 duration = duration, total = sp.episodes.size, finished = finished,
                 watched = if (watchedEnough(position, duration, finished)) listOf(n) else emptyList(),
             ),
+            persist = persist,
         )
     }
 }
