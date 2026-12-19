@@ -15,6 +15,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -107,7 +108,9 @@ fun DiagnosticsScreen(
     val scope = rememberCoroutineScope()
     var appDataEnabled by remember { mutableStateOf(DebugCenter.isEnabled(DebugCategory.APP_DATA)) }
     var playbackEnabled by remember { mutableStateOf(DebugCenter.isEnabled(DebugCategory.PLAYBACK)) }
+    var handoffEnabled by remember { mutableStateOf(DebugCenter.isEnabled(DebugCategory.HANDOFF)) }
     var updateInstallEnabled by remember { mutableStateOf(DebugCenter.isEnabled(DebugCategory.UPDATE_INSTALL)) }
+    var verbosity by remember { mutableStateOf(DebugCenter.verbosity()) }
     var selectedFilter by remember { mutableStateOf<DebugCategory?>(null) }
     var logLines by remember { mutableStateOf(emptyList<String>()) }
     var categoryCounts by remember { mutableStateOf(emptyMap<DebugCategory, Int>()) }
@@ -129,6 +132,7 @@ fun DiagnosticsScreen(
     val enabledCategories = buildSet {
         if (appDataEnabled) add(DebugCategory.APP_DATA)
         if (playbackEnabled) add(DebugCategory.PLAYBACK)
+        if (handoffEnabled) add(DebugCategory.HANDOFF)
         if (updateInstallEnabled) add(DebugCategory.UPDATE_INSTALL)
     }
     val visibleLogs = remember(logLines, selectedFilter) {
@@ -143,6 +147,16 @@ fun DiagnosticsScreen(
             categoryCounts = overview.counts
             storageBytes = overview.storageBytes
         }
+    }
+
+    fun syncFlagsFromCenter() {
+        appDataEnabled = DebugCenter.isEnabled(DebugCategory.APP_DATA)
+        playbackEnabled = DebugCenter.isEnabled(DebugCategory.PLAYBACK)
+        handoffEnabled = DebugCenter.isEnabled(DebugCategory.HANDOFF)
+        updateInstallEnabled = DebugCenter.isEnabled(DebugCategory.UPDATE_INSTALL)
+        verbosity = DebugCenter.verbosity()
+        PlaybackDiagnostics.setDebugEnabled(playbackEnabled)
+        if (!appDataEnabled && !playbackEnabled) SdkDiagnostics.clear()
     }
 
     fun buildSnapshot(): String = buildDeviceSnapshot(
@@ -205,7 +219,9 @@ fun DiagnosticsScreen(
                         run {
                             val report = withContext(Dispatchers.IO) { makeReport(snapshot, selected) }
                             PhoneDiagnosticClient.sendToPreferredThenFallback(context, report) { line ->
-                                if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
+                                if (DebugCenter.isEnabled(DebugCategory.HANDOFF)) {
+                                    DebugCenter.record(DebugCategory.HANDOFF, "诊断发送: $line")
+                                } else if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
                                     DebugCenter.record(DebugCategory.APP_DATA, "诊断发送: $line")
                                 }
                             }
@@ -299,7 +315,7 @@ fun DiagnosticsScreen(
                 Text("按需采集 · 分类记录 · 遥控器焦点清晰高亮", color = Color(0xFF9EACBA), fontSize = 14.sp)
             }
             Text(
-                if (enabledCategories.isEmpty()) "DEBUG 全部关闭" else "已开启 ${enabledCategories.size}/3 类",
+                if (enabledCategories.isEmpty()) "DEBUG 全部关闭" else "已开启 ${enabledCategories.size}/4 类",
                 color = if (enabledCategories.isEmpty()) Color(0xFF91A0AE) else Color(0xFF65D6A5),
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
@@ -315,10 +331,42 @@ fun DiagnosticsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("DEBUG 采集管理", color = Color(0xFFF3F6FA), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth().focusGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DebugVerbosity.values().forEach { mode ->
+                        DiagnosticFilterButton(
+                            label = mode.title,
+                            selected = verbosity == mode,
+                            onClick = {
+                                DebugCenter.setVerbosity(mode)
+                                verbosity = mode
+                            },
+                        )
+                    }
+                }
+                Text(verbosity.summary, color = Color(0xFF9EACBA), fontSize = 11.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DebugPreset.values().forEach { preset ->
+                        DiagnosticActionButton(
+                            label = preset.title,
+                            onClick = {
+                                DebugCenter.applyPreset(preset)
+                                syncFlagsFromCenter()
+                                refreshLogs()
+                                transferState = "已应用预设：${preset.title}（${preset.verbosity.title}）"
+                            },
+                            modifier = Modifier.widthIn(min = 78.dp),
+                            height = 36.dp,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
                 DebugCategoryCard(
                     category = DebugCategory.APP_DATA,
                     checked = appDataEnabled,
-                    description = "启动、SDK、API、封面、数据、接力与 NSD · ${categoryCounts[DebugCategory.APP_DATA] ?: 0} 条",
+                    description = "启动、SDK、API、封面与片库数据 · ${categoryCounts[DebugCategory.APP_DATA] ?: 0} 条",
                     focusRequester = firstCategoryFocusRequester,
                     onCheckedChange = {
                         DebugCenter.setEnabled(DebugCategory.APP_DATA, it)
@@ -330,12 +378,22 @@ fun DiagnosticsScreen(
                 DebugCategoryCard(
                     category = DebugCategory.PLAYBACK,
                     checked = playbackEnabled,
-                    description = "播放状态机、CDN、流请求、缓冲、CENC、解码与切集 · ${categoryCounts[DebugCategory.PLAYBACK] ?: 0} 条",
+                    description = "播放状态、MediaCodec 解码/色彩、缓冲、CENC 与切集 · ${categoryCounts[DebugCategory.PLAYBACK] ?: 0} 条",
                     onCheckedChange = {
                         DebugCenter.setEnabled(DebugCategory.PLAYBACK, it)
                         playbackEnabled = it
                         PlaybackDiagnostics.setDebugEnabled(it)
                         if (!appDataEnabled && !playbackEnabled) SdkDiagnostics.clear()
+                        refreshLogs()
+                    },
+                )
+                DebugCategoryCard(
+                    category = DebugCategory.HANDOFF,
+                    checked = handoffEnabled,
+                    description = "NSD 发现/广播、TCP 探测、入站/出站接力与诊断发送 · ${categoryCounts[DebugCategory.HANDOFF] ?: 0} 条",
+                    onCheckedChange = {
+                        DebugCenter.setEnabled(DebugCategory.HANDOFF, it)
+                        handoffEnabled = it
                         refreshLogs()
                     },
                 )
@@ -459,7 +517,10 @@ fun DiagnosticsScreen(
                         color = Color(0xFF9EACBA), fontSize = 13.sp,
                     )
                 }
-                Row(modifier = Modifier.focusGroup(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     DiagnosticFilterButton(label = "全部", selected = selectedFilter == null,
                         onClick = { selectedFilter = null })
                     DebugCategory.values().forEach { category ->
@@ -774,6 +835,7 @@ private fun buildDeviceSnapshot(
         java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(java.util.Date(it))
     } ?: "无记录"
     val lastOutbound = TvHandoffResultRecord.load(context)?.diagnosticSummary() ?: "无记录"
+    val lastInbound = TvHandoffResultRecord.loadInbound(context)?.diagnosticSummary() ?: "无记录"
     return buildString {
         appendLine("红果 TV Next v${BuildConfig.VERSION_NAME}")
         appendLine("ApplicationId: ${BuildConfig.APPLICATION_ID}")
@@ -785,6 +847,7 @@ private fun buildDeviceSnapshot(
         appendLine("当前网络: ${networkDiagnosticSummary(context)}")
         appendLine("接力服务状态: ${handoffServer?.diagnosticSummary() ?: "不可用"}")
         appendLine("最近入站接力手机: ${TvHandoffServer.lastHandoffPhoneHost(context) ?: "无记录"} · $lastInboundAt")
+        appendLine("最近入站接力记录: $lastInbound")
         appendLine("最近出站接力记录: $lastOutbound")
         if (DebugCategory.APP_DATA in categories) {
             appendLine("SDK 启动状态: ${if (model == null) "失败或未就绪" else "已初始化"}")

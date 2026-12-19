@@ -7,6 +7,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import com.xiaobei206.hongguotvnext.cast.sanitizeHandoffTransferId
+import com.xiaobei206.hongguotvnext.cast.TvHandoffPayload
+import com.xiaobei206.hongguotvnext.cast.parsePlayAckResponse
 
 class TvHandoffProtocolTest {
     @Test
@@ -147,6 +149,56 @@ class TvHandoffProtocolTest {
         assertEquals(118.0, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(119.5, 120.0), 0.001)
         assertEquals(118.0, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(125.0, 120.0), 0.001)
         assertEquals(1.0, com.xiaobei206.hongguotvnext.cast.clampHandoffPositionSeconds(1.0, 1.5), 0.001)
+    }
+
+
+    @Test
+    fun playAckValidatesEnvelopeAndDoesNotTreatDuplicateAsSuccess() {
+        val payload = TvHandoffPayload(seriesId = "s-1", episode = 3, positionMs = 5_000L)
+        assertEquals("android-tv", payload.toJson("tx-1", "phone-1").getString("senderPlatform"))
+
+        val duplicateLine = JSONObject()
+            .put("protocol", 1)
+            .put("type", "play_ack")
+            .put("transferId", "tx-1")
+            .put("deviceId", "phone-1")
+            .put("accepted", true)
+            .put("state", "duplicate")
+            .toString()
+        val parsed = parsePlayAckResponse(
+            line = duplicateLine,
+            expectedTransferId = "tx-1",
+            expectedDeviceId = "phone-1",
+            fallbackDisplayName = "iPhone 13 Pro Max",
+            fallbackDeviceType = "phone",
+            payload = payload,
+            peerLabel = "手机",
+        )
+        assertFalse(parsed.accepted)
+        assertEquals("duplicate", parsed.state)
+
+        assertTrue(runCatching {
+            parsePlayAckResponse(
+                line = JSONObject(duplicateLine).put("type", "device_info_ack").toString(),
+                expectedTransferId = "tx-1",
+                expectedDeviceId = "phone-1",
+                fallbackDisplayName = "phone",
+                fallbackDeviceType = "phone",
+                payload = payload,
+                peerLabel = "手机",
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            parsePlayAckResponse(
+                line = JSONObject(duplicateLine).put("protocol", 2).toString(),
+                expectedTransferId = "tx-1",
+                expectedDeviceId = "phone-1",
+                fallbackDisplayName = "phone",
+                fallbackDeviceType = "phone",
+                payload = payload,
+                peerLabel = "手机",
+            )
+        }.isFailure)
     }
 
 }

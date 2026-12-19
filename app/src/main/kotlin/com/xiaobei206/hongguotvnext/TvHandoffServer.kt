@@ -183,8 +183,8 @@ class TvHandoffServer(context: Context) {
     @Volatile private var lastNsdErrorCode: Int? = null
 
     private inline fun serverDebug(message: () -> String) {
-        if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
-            DebugCenter.record(DebugCategory.APP_DATA, "接力服务: ${message()}")
+        if (DebugCenter.isEnabled(DebugCategory.HANDOFF)) {
+            DebugCenter.record(DebugCategory.HANDOFF, "接力服务: ${message()}")
         }
     }
 

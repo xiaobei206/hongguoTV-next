@@ -843,7 +843,7 @@ class Player internal constructor(
                 val current = video.position
                 val saved = app.history.get(id)
                     ?.takeIf { it.episode == number && !it.finished }?.position ?: start
-                val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
+                val resumeAt = if (current.isFinite() && (current > 0.0 || state == PlayerState.Playing)) current else saved
                 playbackDebugLog {
                     "decoder failed at ${quality}p HEVC; retrying same-definition AVC/H.264 from ${resumeAt}s"
                 }
@@ -859,7 +859,7 @@ class Player internal constructor(
                 decoderFallbackTried = true
                 val current = video.position
                 val saved = app.history.get(id)?.takeIf { it.episode == number && !it.finished }?.position ?: start
-                val resumeAt = if (current.isFinite() && current >= 0.0) current else saved
+                val resumeAt = if (current.isFinite() && (current > 0.0 || state == PlayerState.Playing)) current else saved
                 decoderFallbackQuality = lower
                 playbackDebugLog {
                     "decoder failed at ${quality}p; same-definition AVC fallback unavailable or already failed; " +

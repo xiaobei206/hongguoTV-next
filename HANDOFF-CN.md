@@ -1,3 +1,13 @@
+### 2026-12-19 · v0.1.72 诊断中心与双向接力修复候选
+
+- 版本目标：0.1.72 / versionCode 74，最终 marker 为 release: prepare v0.1.72 final。
+- 诊断中心拆分为 APP_DATA / PLAYBACK / HANDOFF / UPDATE_INSTALL 四类，增加精简/详尽模式和遥控器预设；报告统一使用 BEIXIAOGUO_DIAG_V1 标识并按每类限制日志条数。
+- 播放取证覆盖 Media3 Format、色彩空间/位深、解码器初始化与复用、首帧、音频欠载和 CodecException；高频分片传输只在详尽模式记录。
+- 接力回执加固协议版本、类型、transferId、设备身份及 playing 状态校验；mDNS TXT 键名兼容大小写差异；保留 Android 6 / API 23 和现有正式签名身份。
+- 本次发布是否完成以当前提交的 Android CI、正式签名 APK / SHA-256 证据和 Publish formal release workflow 为准。华为 NYHS-360A 硬解表现、TCL Android 6 接力和真实手机↔电视双向接力仍需要对应实机验证。
+
+---
+
 ### 2026-12-08 · v0.1.46 / openhongguo v1.0.8 正式发布 marker 已提交
 
 - 版本：`0.1.46` / `versionCode 47`；SDK 精确固定到 `openhongguo v1.0.8` peeled commit `1868fed07a6cbeb72fbef76d0730d89d7476ecde`；Gradle IDE fallback 也更新到 1.0.8，但安装包构建仍强制使用自维护 AAR。

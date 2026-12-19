@@ -1,3 +1,12 @@
+## v0.1.72 — 诊断中心升级（MediaCodec/接力拆分/精简详尽模式）与回执修复
+
+- 新增独立 HANDOFF 诊断分类、精简/详尽采集模式和四个遥控器一键预设；报告使用 BEIXIAOGUO_DIAG_V1 头标，并按分类分别限制导出事件数。
+- 为 Media3 增加视频/音频 Format、色彩空间与位深、解码器名称/初始化耗时、解码器复用评估、首帧耗时、音频欠载和 CodecException 诊断取证；高频 Range 传输日志仅在详尽模式按需记录，采集开关以 DebugCenter 为唯一来源。
+- 解码器能力清单优先输出 HEVC/AVC 并限制每种格式的 Profile/Level 明细，降低 48 KiB 输出截断前遗漏关键解码器的风险。
+- 加固接力 play_ack 协议版本、回执类型、transferId 与设备身份校验；accepted=true 但非 playing 状态不再被当作成功。统一 senderPlatform=android-tv，mDNS TXT 键名查找忽略大小写，并补齐 iPhone 17 系列型号映射。
+- 修复硬解初始化失败处于 Buffering 且进度读数暂为 0 时覆盖历史续播位置的问题；增加诊断预设、iPhone 型号和异常回执回归测试。
+- 版本升至 0.1.72 / versionCode 74。Android CI 与正式签名发布门禁须对本提交成功；华为/TCL 真机解码与双向接力仍须实机验收。
+
 ## v0.1.71 — 双向接力片尾恢复与取消竞态收口
 
 - **P1 播放起播**：接力/续播进度在首个 Playing 状态前直接触发结束事件时，只对当前集执行一次回退自愈；末集在 Buffering 状态意外结束会转为 Idle，手动从片尾重播会恢复当前集身份。

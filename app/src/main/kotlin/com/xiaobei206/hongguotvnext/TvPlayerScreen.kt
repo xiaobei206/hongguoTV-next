@@ -250,7 +250,7 @@ internal fun TvPlayerScreen(
             relayDevices = emptyList()
             relayErrors = emptyList()
             relaySendError = null
-            DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: opened series=${player.seriesID.orEmpty()} ep=${player.number}")
+            DebugCenter.record(DebugCategory.HANDOFF, "接力弹窗: opened series=${player.seriesID.orEmpty()} ep=${player.number}")
             relayDiscovery.start(
                 changed = { found ->
                     relayDevices = found
@@ -260,13 +260,13 @@ internal fun TvPlayerScreen(
                         (hasPhone && msg.contains("手机")) || (hasTv && msg.contains("电视"))
                     }
                     DebugCenter.record(
-                        DebugCategory.APP_DATA,
+                        DebugCategory.HANDOFF,
                         "接力弹窗: devices_updated total=${found.size} mobile=${found.count { !it.isTv }} tvs=${found.count { it.isTv }}",
                     )
                 },
                 failed = { error ->
                     if (error !in relayErrors) relayErrors = relayErrors + error
-                    DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: discovery_error=$error")
+                    DebugCenter.record(DebugCategory.HANDOFF, "接力弹窗: discovery_error=$error")
                 },
             )
         } else {
@@ -274,7 +274,7 @@ internal fun TvPlayerScreen(
         }
         onDispose {
             if (relayDialogVisible) {
-                DebugCenter.record(DebugCategory.APP_DATA, "接力弹窗: closed")
+                DebugCenter.record(DebugCategory.HANDOFF, "接力弹窗: closed")
             }
             relayDiscovery.stop()
         }
@@ -346,7 +346,7 @@ internal fun TvPlayerScreen(
                                     val resumeOnFailure = player.video.wantsToPlay && !player.paused
                                     player.video.pause()
                                     DebugCenter.record(
-                                        DebugCategory.APP_DATA,
+                                        DebugCategory.HANDOFF,
                                         "接力弹窗: user_selected type=${device.deviceType} label=${device.displayName} host=${device.host} port=${device.port}",
                                     )
                                     model.scope.launch {

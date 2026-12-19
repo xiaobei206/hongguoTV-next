@@ -136,6 +136,7 @@ data class TvHandoffPayload(
             if (senderName.isNotBlank()) put("senderName", senderName.take(60))
             if (senderDeviceId.isNotBlank()) put("senderDeviceId", senderDeviceId.take(80))
             if (senderDeviceType.isNotBlank()) put("senderDeviceType", senderDeviceType.take(24))
+            put("senderPlatform", "android-tv")
         }
 
     fun save(context: Context) {
@@ -179,8 +180,8 @@ data class TvHandoffResponse(
 )
 
 private inline fun handoffDebug(message: () -> String) {
-    if (DebugCenter.isEnabled(DebugCategory.APP_DATA)) {
-        DebugCenter.record(DebugCategory.APP_DATA, "接力: ${message()}")
+    if (DebugCenter.isEnabled(DebugCategory.HANDOFF)) {
+        DebugCenter.record(DebugCategory.HANDOFF, "接力: ${message()}")
     }
 }
 
@@ -211,6 +212,60 @@ internal fun isExpectedHandoffResponder(
     expectedDeviceId.isBlank() ||
         respondingDeviceId.isBlank() ||
         respondingDeviceId == expectedDeviceId
+
+internal fun parsePlayAckResponse(
+    line: String,
+    expectedTransferId: String,
+    expectedDeviceId: String,
+    fallbackDisplayName: String,
+    fallbackDeviceType: String,
+    payload: TvHandoffPayload,
+    peerLabel: String,
+): TvHandoffResponse {
+    val reply = JSONObject(line)
+    if (reply.optInt("protocol", -1) != TvHandoffPayload.PROTOCOL_VERSION) {
+        throw TvHandoffException("目标${peerLabel}返回了不兼容的协议版本", true)
+    }
+    if (reply.optString("type").trim() != "play_ack") {
+        throw TvHandoffException("目标${peerLabel}返回了非预期回执类型", true)
+    }
+    if (reply.optString("transferId") != expectedTransferId) {
+        throw TvHandoffException("目标${peerLabel}返回的交接编号不匹配", true)
+    }
+    val respondingDevice = reply.optString("deviceId").trim()
+    if (!isExpectedHandoffResponder(expectedDeviceId, respondingDevice)) {
+        throw TvHandoffException("响应来自另一台设备，播放结果未知", true)
+    }
+    val rawState = reply.optString("state").trim().lowercase(Locale.ROOT)
+    var accepted = reply.optBoolean("accepted", false)
+    if (accepted && rawState != "playing") accepted = false
+    val replyState = rawState.ifBlank { if (accepted) "playing" else "rejected" }
+    val replyDisplayName = reply.optString("displayName").trim().ifBlank { fallbackDisplayName }
+    val replyDeviceType = reply.optString("deviceType").trim().ifBlank { fallbackDeviceType }
+    val replyTitle = reply.optString("seriesTitle").trim().ifBlank { payload.seriesTitle }
+    val replyEpisode = reply.optInt("episode", 0).takeIf { it > 0 } ?: payload.episode
+    val replyPositionMs = reply.optLong("positionMs", -1L).takeIf { it >= 0L } ?: payload.positionMs
+    val message = reply.optString("message").trim().ifBlank {
+        if (accepted) {
+            val titlePart = replyTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
+            val posPart = if (replyPositionMs > 0L) " (${RelayDeviceNames.formatPositionMs(replyPositionMs)})" else ""
+            "$replyDisplayName 已开始播放${titlePart}第 ${replyEpisode} 集$posPart"
+        } else {
+            "目标${peerLabel}无法播放该内容"
+        }
+    }
+    return TvHandoffResponse(
+        accepted = accepted,
+        message = message,
+        state = replyState,
+        deviceId = respondingDevice.ifBlank { expectedDeviceId },
+        displayName = replyDisplayName,
+        deviceType = replyDeviceType,
+        seriesTitle = replyTitle,
+        episode = replyEpisode,
+        positionMs = replyPositionMs,
+    )
+}
 
 /**
  * Parses either a unified `device_info_ack` or a legacy rejection reply so new clients
@@ -859,8 +914,11 @@ class TvDiscovery(
         }
     }
 
-    private fun attribute(info: NsdServiceInfo, key: String): String =
-        runCatching { info.attributes[key]?.toString(Charsets.UTF_8).orEmpty() }.getOrDefault("").trim()
+    private fun attribute(info: NsdServiceInfo, key: String): String = runCatching {
+        val raw = info.attributes[key]
+            ?: info.attributes.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+        raw?.toString(Charsets.UTF_8).orEmpty()
+    }.getOrDefault("").trim()
 }
 
 /** Bounded UTF-8 line reader for LAN responses; the limit is measured in bytes. */
@@ -965,49 +1023,21 @@ object TvHandoffClient {
                     throw TvHandoffException("目标${peerLabel}返回的数据过长", true, error)
                 } ?: throw TvHandoffException("目标${peerLabel}没有返回交接结果", true)
                 val replyMs = (SystemClock.elapsedRealtime() - replyStartedAt).coerceAtLeast(0L)
-                val reply = JSONObject(line)
-                val transferMatch = reply.optString("transferId") == transferId
-                val respondingDevice = reply.optString("deviceId").trim()
-                val deviceMatch = isExpectedHandoffResponder(targetDeviceId, respondingDevice)
-                val accepted = reply.optBoolean("accepted", false)
-                val replyDisplayName = reply.optString("displayName").trim().ifBlank { targetDisplayName }
-                val replyDeviceType = reply.optString("deviceType").trim().ifBlank { targetDeviceType }
-                val replyTitle = reply.optString("seriesTitle").trim().ifBlank { payload.seriesTitle }
-                val replyEpisode = reply.optInt("episode", 0).takeIf { it > 0 } ?: payload.episode
-                val replyPositionMs = reply.optLong("positionMs", -1L).takeIf { it >= 0L } ?: payload.positionMs
-                val replyState = reply.optString("state").trim().ifBlank { if (accepted) "playing" else "rejected" }
-                val message = reply.optString("message").trim().ifBlank {
-                    if (accepted) {
-                        val titlePart = replyTitle.takeIf { it.isNotBlank() }?.let { "《$it》" }.orEmpty()
-                        val posPart = if (replyPositionMs > 0L) " (${RelayDeviceNames.formatPositionMs(replyPositionMs)})" else ""
-                        "$replyDisplayName 已开始播放${titlePart}第 ${replyEpisode} 集$posPart"
-                    } else {
-                        "目标${peerLabel}无法播放该内容"
-                    }
-                }
+                val parsed = parsePlayAckResponse(
+                    line = line,
+                    expectedTransferId = transferId,
+                    expectedDeviceId = targetDeviceId,
+                    fallbackDisplayName = targetDisplayName,
+                    fallbackDeviceType = targetDeviceType,
+                    payload = payload,
+                    peerLabel = peerLabel,
+                )
                 handoffDebug {
                     "reply_received reply_ms=$replyMs bytes=${line.toByteArray(Charsets.UTF_8).size} " +
-                        "transfer_id_match=$transferMatch device_id_match=$deviceMatch " +
-                        "resp_fp=${DebugCenter.shortFingerprint(respondingDevice)} accepted=$accepted state=$replyState " +
-                        "transfer_fp=$transferFp message=$message"
+                        "resp_fp=${DebugCenter.shortFingerprint(parsed.deviceId)} accepted=${parsed.accepted} state=${parsed.state} " +
+                        "transfer_fp=$transferFp message=${parsed.message}"
                 }
-                if (!transferMatch) {
-                    throw TvHandoffException("目标${peerLabel}返回的交接编号不匹配", true)
-                }
-                if (!deviceMatch) {
-                    throw TvHandoffException("响应来自另一台设备，播放结果未知", true)
-                }
-                TvHandoffResponse(
-                    accepted = accepted,
-                    message = message,
-                    state = replyState,
-                    deviceId = respondingDevice.ifBlank { targetDeviceId },
-                    displayName = replyDisplayName,
-                    deviceType = replyDeviceType,
-                    seriesTitle = replyTitle,
-                    episode = replyEpisode,
-                    positionMs = replyPositionMs,
-                )
+                parsed
             } catch (e: TvHandoffException) {
                 val totalMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
                 handoffDebug {
@@ -1101,6 +1131,11 @@ internal object RelayDeviceNames {
         "IPHONE17,3" to "iPhone 16",
         "IPHONE17,4" to "iPhone 16 Plus",
         "IPHONE17,5" to "iPhone 16e",
+        "IPHONE18,1" to "iPhone 17 Pro",
+        "IPHONE18,2" to "iPhone 17 Pro Max",
+        "IPHONE18,3" to "iPhone 17",
+        "IPHONE18,4" to "iPhone Air",
+        "IPHONE18,5" to "iPhone 17e",
     )
 
     fun readableModelName(value: String): String? {

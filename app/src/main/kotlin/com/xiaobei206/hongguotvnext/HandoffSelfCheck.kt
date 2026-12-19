@@ -316,7 +316,7 @@ internal object HandoffSelfCheck {
         }.trim()
 
         DebugCenter.record(
-            DebugCategory.APP_DATA,
+            DebugCategory.HANDOFF,
             "接力自检完成: elapsed_ms=$elapsedMs phones=${phones.size} tvs=${orderedPeers.count { it.deviceType == "tv" }} " +
                 "phone_nsd=${phoneStartStatus.get()} tv_nsd=${tvStartStatus.get()} " +
                 "last_phone_matched=$lastHostMatched resolve_errors=${resolveErrors.size}",
@@ -372,6 +372,9 @@ internal object HandoffSelfCheck {
             "failed(${elapsed}ms, ${DebugCenter.errorTypeChain(e)})"
         }
     }
-    private fun attribute(info: NsdServiceInfo, key: String): String =
-        runCatching { info.attributes[key]?.toString(Charsets.UTF_8).orEmpty() }.getOrDefault("").trim()
+    private fun attribute(info: NsdServiceInfo, key: String): String = runCatching {
+        val raw = info.attributes[key]
+            ?: info.attributes.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+        raw?.toString(Charsets.UTF_8).orEmpty()
+    }.getOrDefault("").trim()
 }

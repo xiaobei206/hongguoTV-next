@@ -171,4 +171,15 @@ class DiagnosticsImprovementTest {
             ),
         )
     }
+
+    @Test
+    fun debugPresetsAndIphone17MappingStayConsistent() {
+        assertEquals("iPhone 17 Pro Max", RelayDeviceNames.readableModelName("iPhone18,2"))
+        assertEquals(DebugVerbosity.DETAILED, DebugPreset.PLAYBACK_DECODE.verbosity)
+        assertEquals(setOf(DebugCategory.PLAYBACK), DebugPreset.PLAYBACK_DECODE.categories)
+        assertEquals(DebugVerbosity.DETAILED, DebugPreset.HANDOFF_DEBUG.verbosity)
+        assertEquals(setOf(DebugCategory.HANDOFF), DebugPreset.HANDOFF_DEBUG.categories)
+        assertEquals(40, DebugVerbosity.COMPACT.exportLimitPerCategory)
+        assertEquals(250, DebugVerbosity.DETAILED.exportLimitPerCategory)
+    }
 }

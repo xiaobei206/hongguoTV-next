@@ -506,7 +506,7 @@ class MainActivity : ComponentActivity() {
         val transferFp = DebugCenter.shortFingerprint(request.transferId)
         runOnUiThread {
             if (!handoffEnabled) {
-                DebugCenter.record(DebugCategory.APP_DATA, "接力执行: aborted reason=handoff_disabled transfer_fp=$transferFp")
+                DebugCenter.record(DebugCategory.HANDOFF, "接力执行: aborted reason=handoff_disabled transfer_fp=$transferFp")
                 reply(
                     TvHandoffReply(
                         request.transferId, false, "电视已关闭设备接力开关",
@@ -516,7 +516,7 @@ class MainActivity : ComponentActivity() {
                 return@runOnUiThread
             }
             if (isFinishing || isDestroyed || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                DebugCenter.record(DebugCategory.APP_DATA, "接力执行: aborted reason=activity_not_started transfer_fp=$transferFp")
+                DebugCenter.record(DebugCategory.HANDOFF, "接力执行: aborted reason=activity_not_started transfer_fp=$transferFp")
                 reply(
                     TvHandoffReply(
                         request.transferId, false, "电视页面已关闭，接力已中止",
@@ -527,7 +527,7 @@ class MainActivity : ComponentActivity() {
             }
             val model = tvApp.model
             if (model == null) {
-                DebugCenter.record(DebugCategory.APP_DATA, "接力执行: aborted reason=model_uninitialized transfer_fp=$transferFp")
+                DebugCenter.record(DebugCategory.HANDOFF, "接力执行: aborted reason=model_uninitialized transfer_fp=$transferFp")
                 reply(TvHandoffReply(
                     request.transferId, false, "电视应用模型尚未初始化",
                     tvApp.handoffServer?.deviceId.orEmpty()
@@ -537,7 +537,7 @@ class MainActivity : ComponentActivity() {
 
             val handoffToken = ++handoffGeneration
             DebugCenter.record(
-                DebugCategory.APP_DATA,
+                DebugCategory.HANDOFF,
                 "接力执行: start handoff_seq=$handoffToken transfer_fp=$transferFp series=${request.seriesId} ep=${request.episode} pos_ms=${request.positionMs}",
             )
             detailId = request.seriesId
@@ -635,7 +635,7 @@ class MainActivity : ComponentActivity() {
                     }
                     val elapsedMs = (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
                     DebugCenter.record(
-                        DebugCategory.APP_DATA,
+                        DebugCategory.HANDOFF,
                         "接力执行: done handoff_seq=$handoffToken transfer_fp=$transferFp accepted=${result.accepted} " +
                             "elapsed_ms=$elapsedMs player_state=${state?.javaClass?.simpleName ?: "timeout"} message=${result.message}",
                     )

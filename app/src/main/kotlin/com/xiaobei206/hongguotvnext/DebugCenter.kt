@@ -21,7 +21,34 @@ enum class DebugCategory(
 ) {
     APP_DATA("debug_app_data", "应用 / SDK / 数据", "app-data.log"),
     PLAYBACK("debug_playback", "播放", "playback.log"),
+    HANDOFF("debug_handoff", "局域网接力", "handoff.log"),
     UPDATE_INSTALL("debug_update_install", "更新与安装", "update-install.log"),
+}
+
+enum class DebugVerbosity(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val exportLimitPerCategory: Int,
+) {
+    COMPACT("compact", "精简模式", "只记录里程碑、解码器协商、切集与异常；每类导出最近 40 条。", 40),
+    DETAILED("detailed", "详尽模式", "额外记录高频状态、单次分片传输和详细回执；每类导出最近 250 条。", 250);
+
+    companion object {
+        fun fromId(id: String?): DebugVerbosity =
+            values().firstOrNull { it.id == id } ?: COMPACT
+    }
+}
+
+enum class DebugPreset(
+    val title: String,
+    val verbosity: DebugVerbosity,
+    val categories: Set<DebugCategory>,
+) {
+    DAILY_COMPACT("日常精简", DebugVerbosity.COMPACT, setOf(DebugCategory.PLAYBACK, DebugCategory.HANDOFF)),
+    PLAYBACK_DECODE("查播放解码", DebugVerbosity.DETAILED, setOf(DebugCategory.PLAYBACK)),
+    HANDOFF_DEBUG("查接力", DebugVerbosity.DETAILED, setOf(DebugCategory.HANDOFF)),
+    UPDATE_DEBUG("查更新安装", DebugVerbosity.DETAILED, setOf(DebugCategory.UPDATE_INSTALL)),
 }
 
 /**
@@ -30,6 +57,7 @@ enum class DebugCategory(
  */
 object DebugCenter {
     private const val PREFS = "diagnostic_debug_preferences"
+    private const val KEY_VERBOSITY = "debug_verbosity"
     private const val MAX_FILE_BYTES = 512L * 1024L
     private const val MAX_REPORT_BYTES = 160 * 1024
     private const val MAX_EVENT_CHARS = 1_200
@@ -96,7 +124,9 @@ object DebugCenter {
     @Volatile private var appContext: Context? = null
     @Volatile private var appDataEnabled = false
     @Volatile private var playbackEnabled = false
+    @Volatile private var handoffEnabled = false
     @Volatile private var updateInstallEnabled = false
+    @Volatile private var currentVerbosity = DebugVerbosity.COMPACT
 
     /** Called lazily when app/SDK diagnostics are enabled after application startup. */
     @Volatile var onAppDataDebugEnabled: (() -> Unit)? = null
@@ -122,13 +152,29 @@ object DebugCenter {
         val preferences = application.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         appDataEnabled = preferences.getBoolean(DebugCategory.APP_DATA.preferenceKey, false)
         playbackEnabled = preferences.getBoolean(DebugCategory.PLAYBACK.preferenceKey, false)
+        handoffEnabled = preferences.getBoolean(DebugCategory.HANDOFF.preferenceKey, false)
         updateInstallEnabled = preferences.getBoolean(DebugCategory.UPDATE_INSTALL.preferenceKey, false)
+        currentVerbosity = DebugVerbosity.fromId(preferences.getString(KEY_VERBOSITY, DebugVerbosity.COMPACT.id))
     }
 
     fun isEnabled(category: DebugCategory): Boolean = when (category) {
         DebugCategory.APP_DATA -> appDataEnabled
         DebugCategory.PLAYBACK -> playbackEnabled
+        DebugCategory.HANDOFF -> handoffEnabled
         DebugCategory.UPDATE_INSTALL -> updateInstallEnabled
+    }
+
+    fun verbosity(): DebugVerbosity = currentVerbosity
+
+    fun setVerbosity(next: DebugVerbosity) {
+        currentVerbosity = next
+        appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            ?.edit()?.putString(KEY_VERBOSITY, next.id)?.apply()
+    }
+
+    fun applyPreset(preset: DebugPreset) {
+        setVerbosity(preset.verbosity)
+        DebugCategory.values().forEach { setEnabled(it, it in preset.categories) }
     }
 
     fun enabledCategories(): Set<DebugCategory> =
@@ -158,6 +204,12 @@ object DebugCenter {
         enqueue(category, message, force = false)
     }
 
+    /** High-frequency events are omitted in compact mode. */
+    fun recordVerbose(category: DebugCategory, message: String) {
+        if (currentVerbosity != DebugVerbosity.DETAILED) return
+        record(category, message)
+    }
+
     /** Persist lifecycle/update checkpoints before Android may kill this process. */
     fun recordCritical(category: DebugCategory, message: String) {
         if (!isEnabled(category)) return
@@ -169,24 +221,30 @@ object DebugCenter {
         for (category in enabledCategories()) record(category, "新的诊断会话开始")
     }
 
-    fun readLogs(categories: Set<DebugCategory> = DebugCategory.values().toSet()): List<String> {
+    fun readLogs(
+        categories: Set<DebugCategory> = DebugCategory.values().toSet(),
+        limitPerCategory: Int? = null,
+    ): List<String> {
         flushPendingWrites()
         val root = logDirectory() ?: return emptyList()
         val result = mutableListOf<Triple<Long, Int, String>>()
         var order = 0
         synchronized(lock) {
             for (category in categories) {
+                val categoryLines = mutableListOf<String>()
                 val files = listOf(
                     File(root, category.logFileName + ".1"),
                     File(root, category.logFileName),
                 )
                 for (file in files) {
                     if (!file.isFile) continue
-                    runCatching {
-                        file.readLines(StandardCharsets.UTF_8).forEach { line ->
-                            result += Triple(parseLogTimestampMillis(line) ?: Long.MAX_VALUE, order++, line)
-                        }
-                    }
+                    runCatching { categoryLines.addAll(file.readLines(StandardCharsets.UTF_8)) }
+                }
+                val kept = if (limitPerCategory != null && categoryLines.size > limitPerCategory) {
+                    categoryLines.takeLast(limitPerCategory.coerceAtLeast(0))
+                } else categoryLines
+                kept.forEach { line ->
+                    result += Triple(parseLogTimestampMillis(line) ?: Long.MAX_VALUE, order++, line)
                 }
             }
         }
@@ -260,12 +318,17 @@ object DebugCenter {
     }
 
     fun buildReport(snapshot: String, categories: Set<DebugCategory>): String {
-        val logs = readLogs(categories)
+        val mode = currentVerbosity
+        val logs = readLogs(categories, limitPerCategory = mode.exportLimitPerCategory)
         val header = buildString {
+            appendLine("BEIXIAOGUO_DIAG_V1")
+            appendLine("app=hongguoTV-next version=${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}) platform=android-tv api=${android.os.Build.VERSION.SDK_INT}")
+            appendLine("mode=${mode.id} domains=${categories.joinToString(",") { it.name.lowercase(Locale.US) }.ifBlank { "none" }}")
+            appendLine()
             appendLine(snapshot.trim())
             appendLine()
             appendLine("===== DEBUG 事件日志 =====")
-            appendLine("启用分类：${categories.joinToString { it.title }.ifBlank { "无（仅本次手动快照）" }}")
+            appendLine("模式：${mode.title}（每类上限 ${mode.exportLimitPerCategory} 条）· 启用分类：${categories.joinToString { it.title }.ifBlank { "无（仅本次手动快照）" }}")
             appendLine("日志条数：${logs.size}")
         }
         val full = header + if (logs.isEmpty()) {
@@ -334,6 +397,7 @@ object DebugCenter {
         when (category) {
             DebugCategory.APP_DATA -> appDataEnabled = enabled
             DebugCategory.PLAYBACK -> playbackEnabled = enabled
+            DebugCategory.HANDOFF -> handoffEnabled = enabled
             DebugCategory.UPDATE_INSTALL -> updateInstallEnabled = enabled
         }
     }

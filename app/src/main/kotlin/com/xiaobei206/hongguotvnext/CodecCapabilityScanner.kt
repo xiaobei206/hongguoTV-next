@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
 import com.xiaobei206.hongguotvnext.playback.MediaCodecQueueingPolicy
+import java.util.Locale
 
 /**
  * Enumerates decoder capabilities reported by Android's public MediaCodec API.
@@ -47,8 +48,19 @@ object CodecCapabilityScanner {
                 appendLine("MediaCodecList 查询失败：${it.javaClass.simpleName}: ${it.message}")
                 return@buildString
             }
+        val videoDecoders = infos
+            .filter { !it.isEncoder && it.supportedTypes.any { type -> type.startsWith("video/", ignoreCase = true) } }
+            .sortedBy { info ->
+                val types = info.supportedTypes.map { it.lowercase(Locale.ROOT) }
+                when {
+                    types.any { it.contains("hevc") } -> 0
+                    types.any { it.contains("avc") } -> 1
+                    types.any { it.contains("av01") || it.contains("vp9") } -> 2
+                    else -> 3
+                }
+            }
         var count = 0
-        for (info in infos) {
+        for (info in videoDecoders) {
             if (info.isEncoder) continue
             val videoTypes = info.supportedTypes.filter { it.startsWith("video/", ignoreCase = true) }
             if (videoTypes.isEmpty()) continue
@@ -74,7 +86,10 @@ object CodecCapabilityScanner {
                 appendLine("  secure_playback=${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_SecurePlayback) }.getOrDefault(false)}")
                 appendLine("  adaptive_playback=${runCatching { caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) }.getOrDefault(false)}")
                 appendLine("  color_formats=${caps.colorFormats.joinToString()}")
-                appendLine("  profile_levels=${caps.profileLevels.joinToString { "profile=${it.profile},level=${it.level}" }.ifBlank { "none reported" }}")
+                val levels = caps.profileLevels
+                val levelSummary = levels.take(32).joinToString(",") { "${it.profile}:${it.level}" }.ifBlank { "none" }
+                val extraLevels = if (levels.size > 32) ",+${levels.size - 32}" else ""
+                appendLine("  profile_levels=$levelSummary$extraLevels")
                 val video = caps.videoCapabilities
                 if (video != null) {
                     appendLine("  max_width=${video.supportedWidths.upper} max_height=${video.supportedHeights.upper}")
