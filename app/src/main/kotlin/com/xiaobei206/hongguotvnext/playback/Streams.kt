@@ -305,7 +305,7 @@ private val contentRangeRegex = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""")
 
 internal fun totalSize(headers: Map<String, List<String>>): Long? {
     val contentRange = headers.entries
-        .firstOrNull { entry -> entry.key?.equals("Content-Range", ignoreCase = true) == true }
+        .firstOrNull { entry -> entry.key.equals("Content-Range", ignoreCase = true) }
         ?.value?.firstOrNull()?.trim() ?: return null
     val match = contentRangeRegex.matchEntire(contentRange) ?: return null
     return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }

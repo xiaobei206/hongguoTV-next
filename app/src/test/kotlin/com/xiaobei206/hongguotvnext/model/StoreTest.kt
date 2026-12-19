@@ -7,7 +7,7 @@ import org.junit.Test
 import java.io.File
 import java.nio.file.Files
 
-class StoreTest {
+class HistoryPersistenceTest {
     @Test
     fun historyCanDeferProgressWritesUntilPersistNow() {
         val root = Files.createTempDirectory("hongguotv-history-test").toFile()
