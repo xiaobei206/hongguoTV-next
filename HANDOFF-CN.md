@@ -1,6 +1,15 @@
-### 2026-12-19 · v0.1.75 Android 6 安装器与常驻手动导出候选
+### 2026-12-19 · v0.1.76 播放期间防屏保候选
 
-- 版本目标：`0.1.75` / `versionCode 77`；基于已正式发布的 v0.1.74，保持 `minSdk 23`、三 ABI、正式签名身份与 GitHub 更新 HTTPS/SHA-256 校验。
+- 版本目标：`0.1.76` / `versionCode 78`，基于正式发布的 v0.1.75；保留 `minSdk 23`、Universal 三 ABI、正式签名身份和既有接力协议。
+- 播放器存在播放意图（解析/缓冲/播放）且应用未离开前台时设置窗口级 `FLAG_KEEP_SCREEN_ON`，并同步设置 `PlayerView.keepScreenOn`。状态短暂变为非播放意图时延迟 2 秒释放，覆盖自动切集和缓冲的短暂空隙。
+- 手动暂停、失败、离开播放器或视图销毁后释放常亮标记；新增前台/后台播放策略的单元测试。
+- 门禁：必须确认 Android CI 与正式签名/SHA-256 门禁全绿、正式 Release 页面确实发布。实机验收：小米电视自动连续播放超过 10 分钟不触发屏保时钟；手动暂停超过 5 分钟系统仍允许屏保；Android 6 安装器也应做回归。
+
+---
+
+### 2026-12-19 · v0.1.75 Android 6 安装器与常驻手动导出已正式发布
+
+- 版本：`0.1.75` / `versionCode 77`；保留 `minSdk 23`、三 ABI、正式签名身份与 GitHub 更新 HTTPS/SHA-256 校验。
 - API 23 由 `installSchemeOrderForSdk()` 统一优先 `file → content → session`；API 24+ 为 `content → session`。旧的 `shouldUseLegacyFileUriFallback()` 方法签名不变；不按品牌硬编码。
 - 手动导出按钮只依赖 `localApk != null`，因此已校验新版 APK 留在本机时，即使小米安装器对 `content://` 静默接收，也仍可从设置导出。API 23–28 文案明确优先公共 Download，再退到系统文件选择器。
 - 更新后清理已安装/过期 APK 对应的 external-cache 更新副本；每次复制新的 file-URI 安装包或备用导出包后，移除目录中其余旧 `.apk` / `.copying` 文件。
