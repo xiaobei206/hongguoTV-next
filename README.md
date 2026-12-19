@@ -1,10 +1,14 @@
-## 当前候选版本：v0.1.75 · OpenHongGuo SDK v1.1.3
+## 当前候选版本：v0.1.76 · OpenHongGuo SDK v1.1.3
 
-- **版本目标**：`0.1.75` / `versionCode 77`；保留 Android 6 / API 23、Universal 三 ABI、默认 1080P、单 ExoPlayer 方案 A 和既有接力协议。
-- **Android 6 安装器**：API 23 优先 `file:// → content:// → PackageInstaller session`；API 24+ 仍为 `content:// → session`。不按电视品牌硬编码。
-- **手动导出常驻**：只要本地还留有 SHA-256 复核通过的更新 APK，“导出已校验安装包”就持续可见；API 23–28 优先公共 Download，失败时用系统文件选择器。
-- **临时副本回收**：升级后清理过期 external-cache APK 副本；复制新安装/导出副本后，清理同目录其他旧 APK 与 `.copying` 文件。
-- 本轮不改播放、RAM 缓存、CENC、接力协议、GitHub HTTPS/重定向白名单或正式签名配置。最终发布状态以 v0.1.75 Android CI、签名/证书与 SHA-256 校验及正式 Release 页面为准。
+- **版本目标**：`0.1.76` / `versionCode 78`；保留 Android 6 / API 23、Universal 三 ABI、默认 1080P、单 ExoPlayer 方案 A 和既有接力协议。
+- **播放防屏保**：播放意图存在且应用在前台时同时设置窗口级 `FLAG_KEEP_SCREEN_ON` 与 `PlayerView.keepScreenOn`；短暂状态空隙延迟 2 秒释放，手动暂停/失败后允许屏保恢复。
+- **生命周期清理**：播放器视图销毁或离开播放器时清理常亮标记，避免退出后持续亮屏；新增播放意图策略单测。
+- 保留 v0.1.75 的 API 23 安装 URI 顺序、SHA-256 校验后的 APK 导出、RAM 缓存、CENC 与接力协议。小米电视连续播放与暂停后屏保行为仍待目标固件实机验收。
+
+### v0.1.75 已正式发布
+
+- API 23 安装器优先 `file:// → content:// → PackageInstaller session`，API 24+ 保持 `content:// → session`。
+- 已校验 APK 的手动导出入口常驻；复制新安装/导出副本时清理过期 external-cache 更新副本。
 
 ### v0.1.74 已正式发布
 
