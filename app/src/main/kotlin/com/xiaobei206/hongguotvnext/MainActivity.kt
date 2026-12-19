@@ -2224,14 +2224,14 @@ private fun SettingsScreen(
                     }
                 }
             )
-            if (localApk != null && installerFallbackRequired) {
+            if (localApk != null) {
                 SettingsActionRow(
                     title = if (exportedInstallLocation == null) "导出已校验安装包" else "重新导出安装包",
                     description = when {
                         updateBusy -> updateStatus
                         exportedInstallLocation != null -> "上次导出位置：$exportedInstallLocation"
                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "优先保存至公共 Download；失败后使用系统文件选择器"
-                        else -> "通过系统文件选择器选择公共存储位置；文件选择器不可用时保存到外部缓存"
+                        else -> "优先保存至公共 Download；无权限或失败时改用系统文件选择器"
                     },
                     onClick = { if (!updateBusy) exportDownloadedUpdate() }
                 )

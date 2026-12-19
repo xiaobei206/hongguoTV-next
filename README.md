@@ -1,23 +1,27 @@
-## 当前候选版本：v0.1.74 · OpenHongGuo SDK v1.1.3
+## 当前候选版本：v0.1.75 · OpenHongGuo SDK v1.1.3
 
-- **版本目标**：`0.1.74` / `versionCode 76`，保留 Android 6 / API 23、Universal 三 ABI、默认 1080P、单 ExoPlayer 方案 A 及现有接力协议。
-- **P1 RAM 修复**：移除跨调用缓存的有效 RAM 预算，避免一次瞬时内存压力将缓存永久锁死为 0；需要新建 chunk 时重新计算预算，RAM 目标关闭时快速返回。
-- **诊断与文案**：推荐页明确为每次启动在线获取且只存内存；启动读取画幅/SurfaceView/TextureView 偏好后同步实际 surface 诊断，修改校准或渲染模式时也立即同步。
-- 本版本是已正式发布的 [v0.1.73](https://github.com/xiaobei206/hongguoTV-next/releases/tag/v0.1.73) 的修复版候选，不覆盖旧版 Release 资产。新版本只有在本次 Android CI、正式签名证书、SHA-256 和 Publish formal release 工作流全部通过后才算发布完成。
+- **版本目标**：`0.1.75` / `versionCode 77`；保留 Android 6 / API 23、Universal 三 ABI、默认 1080P、单 ExoPlayer 方案 A 和既有接力协议。
+- **Android 6 安装器**：API 23 优先 `file:// → content:// → PackageInstaller session`；API 24+ 仍为 `content:// → session`。不按电视品牌硬编码。
+- **手动导出常驻**：只要本地还留有 SHA-256 复核通过的更新 APK，“导出已校验安装包”就持续可见；API 23–28 优先公共 Download，失败时用系统文件选择器。
+- **临时副本回收**：升级后清理过期 external-cache APK 副本；复制新安装/导出副本后，清理同目录其他旧 APK 与 `.copying` 文件。
+- 本轮不改播放、RAM 缓存、CENC、接力协议、GitHub HTTPS/重定向白名单或正式签名配置。最终发布状态以 v0.1.75 Android CI、签名/证书与 SHA-256 校验及正式 Release 页面为准。
+
+### v0.1.74 已正式发布
+
+- 修复 RAM 缓存预算在瞬时内存压力下可能永久锁死为 0 的问题。
+- 修正首页纯内存推荐文案，并在冷启动、校准和渲染模式修改时及时同步 surface 诊断。
 
 ### v0.1.73 已正式发布
 
 - 默认画幅优先 SurfaceView，可设置强制 TextureView；支持自动、9:16、16:9 比例锁定和视频四边校准。
-- 封面与首页推荐改为纯内存；视频缓存优先使用连续 Range 表示，并按需升级稀疏 BitSet；CENC 复用线程本地 8 KiB scratch。
-- 播放历史心跳延迟写盘、播放实验室增加预热总开关；保留 API 23、三 ABI、默认 1080P 与单播放器方案 A。
+- 封面与首页推荐纯内存；视频缓存连续 Range 优先、稀疏 Range 才升级 BitSet；CENC 复用线程本地 8 KiB scratch。
+- 播放历史心跳延迟写盘；播放实验室增加预热总开关；保留 API 23、三 ABI、默认 1080P 与单播放器方案 A。
 
 ### v0.1.71 历史修复摘要
 
 - 修复接力/续播在首个 Playing 状态前直接进入 STATE_ENDED 时的片尾回退，并防止末集异常结束卡在 Buffering。
 - 接力服务统一处理开关、前后台、监听器和在途回执；电视出站接力修正 NaN/零进度回退、片尾夹紧及遥控器快速连按防重。
 - 更新检查支持可中断 IO，自检停止后不再启动新排队解析。
-
-
 ### v0.1.67 候选修复
 
 - 兼容 Android 6.0 上可能出现的 mDNS TXT 属性缺失：不再将服务名当作设备 UUID；通过服务名过滤本机。

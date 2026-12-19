@@ -46,6 +46,12 @@ class AppUpdateManagerTest {
         assertFalse(AppUpdateManager.shouldUseLegacyFileUriFallback(30))
     }
 
+    @Test fun api23PrefersFileUriBeforeContentAndSession() {
+        assertEquals(listOf("file", "content", "session"), AppUpdateManager.installSchemeOrderForSdk(23))
+        assertEquals(listOf("content", "session"), AppUpdateManager.installSchemeOrderForSdk(24))
+        assertEquals(listOf("content", "session"), AppUpdateManager.installSchemeOrderForSdk(30))
+    }
+
     @Test fun exportTargetUsesVersionAppropriateStorage() {
         assertEquals("permission-gated-download-then-saf", AppUpdateManager.exportDestinationForSdk(23))
         assertEquals("permission-gated-download-then-saf", AppUpdateManager.exportDestinationForSdk(28))

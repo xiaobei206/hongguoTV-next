@@ -1,3 +1,11 @@
+## v0.1.75 — Android 6 安装器兼容与手动导出常驻
+
+- **API 23 安装器顺序**：通过 `installSchemeOrderForSdk()` 统一排序，Android 6 优先尝试 `file://`，再回退 `content://`，最后提交 PackageInstaller session；API 24+ 保持 `content://` 后接 session。保留 `shouldUseLegacyFileUriFallback()` 原签名。
+- **导出入口常驻**：只要本地存在已通过 SHA-256 复核的新版本 APK，设置页就显示“导出已校验安装包”，不再依赖安装器是否报告 fallback；API 23–28 文案明确先尝试公共 Download，权限不足或失败再使用系统文件选择器。
+- **临时副本清理**：升级到已安装版本后清理过期 external-cache 更新副本；复制新的 `file://` 安装副本或备用导出副本后，清理同目录其他过期 `.apk` / `.copying` 文件，保留刚校验完成的目标文件。
+- 保留 `minSdk 23`、GitHub HTTPS/重定向白名单、正式签名身份、APK SHA-256 校验以及 v0.1.74 的播放、RAM 缓存、CENC、接力行为不变。
+- 新增 API 23 与 API 24+ 安装 URI 顺序单测。真实小米 E55A / TCL Android 6 安装器是否弹出确认页、手动导出后文件管理器能否找到 APK，仍需实机验证。
+
 ## v0.1.74 — RAM 预算恢复与启动诊断准确性修复
 
 - **P1 RAM 缓存饿死修复**：移除跨调用缓存的 `cachedEffectiveBudgetBytes`，避免一次瞬时堆内存紧张把有效预算永久固定为 0；预算仅在需要分配新 256 KiB chunk 或累计写入达到 1 MiB 时重新计算。RAM 目标关闭时快速返回，不执行缓存分配。

@@ -338,56 +338,65 @@ internal object AppUpdateManager {
             }
         }
 
-        val contentUri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-        }.onFailure { error ->
-            recordInstallAttempt("1-file-provider", "content", "failed", startedAt, error)
-        }.getOrNull()
+        for (scheme in installSchemeOrderForSdk(Build.VERSION.SDK_INT)) {
+            when (scheme) {
+                "file" -> {
+                    try {
+                        val legacyCopy = copyToLegacyExternalCache(context, apkFile)
+                        val fileUri = Uri.fromFile(legacyCopy)
+                        if (tryLaunchInstallerIntent(
+                                context, "legacy-file-action-view", Intent.ACTION_VIEW, fileUri, "file",
+                            )
+                        ) return UpdateInstallResult.INSTALLER_OPENED
 
-        if (contentUri != null) {
-            if (tryLaunchInstallerIntent(
-                    context, "1-action-view", Intent.ACTION_VIEW, contentUri, "content",
-                )
-            ) return UpdateInstallResult.INSTALLER_OPENED
+                        if (tryLaunchInstallerIntent(
+                                context, "legacy-file-action-install-package",
+                                Intent.ACTION_INSTALL_PACKAGE, fileUri, "file",
+                            )
+                        ) return UpdateInstallResult.INSTALLER_OPENED
+                    } catch (error: Exception) {
+                        recordInstallAttempt("legacy-file-copy", "file", "failed", startedAt, error)
+                    }
+                }
 
-            if (tryLaunchInstallerIntent(
-                    context, "2-action-install-package", Intent.ACTION_INSTALL_PACKAGE, contentUri, "content",
-                )
-            ) return UpdateInstallResult.INSTALLER_OPENED
-        } else {
-            recordInstallAttempt("2-action-install-package", "content", "skipped-no-provider-uri", startedAt, null)
-        }
+                "content" -> {
+                    val contentUri = runCatching {
+                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                    }.onFailure { error ->
+                        recordInstallAttempt("content-file-provider", "content", "failed", startedAt, error)
+                    }.getOrNull()
 
-        if (shouldUseLegacyFileUriFallback(Build.VERSION.SDK_INT)) {
-            try {
-                val legacyCopy = copyToLegacyExternalCache(context, apkFile)
-                val fileUri = Uri.fromFile(legacyCopy)
-                if (tryLaunchInstallerIntent(
-                        context, "3a-legacy-file-action-view", Intent.ACTION_VIEW, fileUri, "file",
-                    )
-                ) return UpdateInstallResult.INSTALLER_OPENED
+                    if (contentUri != null) {
+                        if (tryLaunchInstallerIntent(
+                                context, "content-action-view", Intent.ACTION_VIEW, contentUri, "content",
+                            )
+                        ) return UpdateInstallResult.INSTALLER_OPENED
 
-                if (tryLaunchInstallerIntent(
-                        context, "3b-legacy-file-action-install-package",
-                        Intent.ACTION_INSTALL_PACKAGE, fileUri, "file",
-                    )
-                ) return UpdateInstallResult.INSTALLER_OPENED
-            } catch (error: Exception) {
-                recordInstallAttempt("3-legacy-file-copy", "file", "failed", startedAt, error)
+                        if (tryLaunchInstallerIntent(
+                                context, "content-action-install-package",
+                                Intent.ACTION_INSTALL_PACKAGE, contentUri, "content",
+                            )
+                        ) return UpdateInstallResult.INSTALLER_OPENED
+                    } else {
+                        recordInstallAttempt("content-action-install-package", "content", "skipped-no-provider-uri", startedAt, null)
+                    }
+                }
+
+                "session" -> {
+                    return try {
+                        val sessionId = submitPackageInstallerSession(context, apkFile)
+                        recordInstallAttempt("package-installer-session", "session", "submitted-session-$sessionId", startedAt, null)
+                        UpdateInstallResult.SESSION_SUBMITTED
+                    } catch (error: Exception) {
+                        recordInstallAttempt("package-installer-session", "session", "failed", startedAt, error)
+                        markFallbackRequired(context, "PackageInstaller 会话失败：${describe(error)}")
+                        UpdateInstallResult.FALLBACK_REQUIRED
+                    }
+                }
             }
-        } else {
-            recordInstallAttempt("3-legacy-file-uri", "file", "skipped-api-24-plus", startedAt, null)
         }
-
-        return try {
-            val sessionId = submitPackageInstallerSession(context, apkFile)
-            recordInstallAttempt("4-package-installer-session", "session", "submitted-session-$sessionId", startedAt, null)
-            UpdateInstallResult.SESSION_SUBMITTED
-        } catch (error: Exception) {
-            recordInstallAttempt("4-package-installer-session", "session", "failed", startedAt, error)
-            markFallbackRequired(context, "PackageInstaller 会话失败：${describe(error)}")
-            UpdateInstallResult.FALLBACK_REQUIRED
-        }
+        markFallbackRequired(context, "未找到可用的系统安装入口")
+        return UpdateInstallResult.FALLBACK_REQUIRED
     }
 
     internal fun extractReleaseApkVersion(fileName: String): String? =
@@ -411,6 +420,9 @@ internal object AppUpdateManager {
         val apkVersion = extractReleaseApkVersion(candidate.name)
         if (apkVersion == null || compareVersions(apkVersion, BuildConfig.VERSION_NAME) <= 0) {
             candidate.delete()
+            context.externalCacheDir?.let { root ->
+                cleanupTemporaryUpdateCopies(File(root, "updates"))
+            }
             preferences.edit()
                 .remove(KEY_VERIFIED_APK_PATH)
                 .remove(KEY_VERIFIED_APK_SHA256)
@@ -431,6 +443,14 @@ internal object AppUpdateManager {
     }
 
     internal fun shouldUseLegacyFileUriFallback(sdkInt: Int): Boolean = sdkInt < Build.VERSION_CODES.N
+
+    /** API 23 installers may silently accept content:// but fail to present an install confirmation UI. */
+    internal fun installSchemeOrderForSdk(sdkInt: Int): List<String> =
+        if (shouldUseLegacyFileUriFallback(sdkInt)) {
+            listOf("file", "content", "session")
+        } else {
+            listOf("content", "session")
+        }
 
     internal fun exportDestinationForSdk(sdkInt: Int): String =
         if (sdkInt >= Build.VERSION_CODES.Q) "media-store-downloads" else "permission-gated-download-then-saf"
@@ -473,7 +493,19 @@ internal object AppUpdateManager {
         }
         val destination = File(directory, apkFile.name)
         copyFileAndVerify(apkFile, destination)
+        cleanupTemporaryUpdateCopies(directory, keepFileName = destination.name)
         return destination
+    }
+
+    private fun cleanupTemporaryUpdateCopies(directory: File, keepFileName: String? = null) {
+        directory.listFiles()?.forEach { old ->
+            if (old.isFile && old.name != keepFileName &&
+                (old.name.endsWith(".apk", ignoreCase = true) ||
+                    old.name.endsWith(".copying", ignoreCase = true))
+            ) {
+                runCatching { old.delete() }
+            }
+        }
     }
 
     private fun submitPackageInstallerSession(context: Context, apkFile: File): Int {
@@ -697,6 +729,7 @@ internal object AppUpdateManager {
         if (!directory.exists() && !directory.mkdirs()) throw IOException("无法创建备用安装包目录")
         val destination = File(directory, apkFile.name)
         copyFileAndVerify(apkFile, destination)
+        cleanupTemporaryUpdateCopies(directory, keepFileName = destination.name)
         DebugCenter.recordCritical(
             DebugCategory.UPDATE_INSTALL,
             "安装包备用导出成功：target=external-cache; path=${destination.absolutePath}; bytes=${destination.length()}",

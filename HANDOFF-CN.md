@@ -1,3 +1,14 @@
+### 2026-12-19 · v0.1.75 Android 6 安装器与常驻手动导出候选
+
+- 版本目标：`0.1.75` / `versionCode 77`；基于已正式发布的 v0.1.74，保持 `minSdk 23`、三 ABI、正式签名身份与 GitHub 更新 HTTPS/SHA-256 校验。
+- API 23 由 `installSchemeOrderForSdk()` 统一优先 `file → content → session`；API 24+ 为 `content → session`。旧的 `shouldUseLegacyFileUriFallback()` 方法签名不变；不按品牌硬编码。
+- 手动导出按钮只依赖 `localApk != null`，因此已校验新版 APK 留在本机时，即使小米安装器对 `content://` 静默接收，也仍可从设置导出。API 23–28 文案明确优先公共 Download，再退到系统文件选择器。
+- 更新后清理已安装/过期 APK 对应的 external-cache 更新副本；每次复制新的 file-URI 安装包或备用导出包后，移除目录中其余旧 `.apk` / `.copying` 文件。
+- 新增安装 URI 顺序单测。完成发布后，应在 Xiaomi E55A Android 6.0.1 验证 file URI 是否拉起安装确认，以及 SHA-256 校验通过的安装包能否持续从设置导出；TCL Android 6 做回归，API 24+ 检查仍走 content URI。
+- 发版门禁：必须以提交信息 `release: prepare v0.1.75 final` 对应的 Android CI 全绿、正式签名 APK/证书指纹/SHA-256 验证与 Publish formal release 成功为准。
+
+---
+
 ### 2026-12-19 · v0.1.74 P1 RAM 预算恢复与诊断修复候选
 
 - 版本目标：`0.1.74` / `versionCode 76`，基于已正式发布的 v0.1.73；不得改写或覆盖 v0.1.73 tag/Release/APK。
