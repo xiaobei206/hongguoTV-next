@@ -1,3 +1,11 @@
+## v0.1.76 — 播放期间防屏保时钟
+
+- **窗口级常亮**：播放器仍有播放意图（包括解析、缓冲）且应用处于前台时设置 `FLAG_KEEP_SCREEN_ON`；同时同步 `PlayerView.keepScreenOn`，兼容电视厂商固件差异。
+- **切集防抖**：播放意图短暂消失时延迟 2 秒才释放常亮，跨过自动连播/缓冲状态瞬态；手动暂停或播放失败后会释放标记，允许系统按自身策略进入屏保。
+- **生命周期清理**：离开播放器或 Compose 视图释放时清除窗口常亮标记；PlayerView 销毁时清除自身标记。新增播放意图/后台状态策略单测。
+- 保留 Android 6 / `minSdk 23`、三 ABI、v0.1.75 安装器 URI 顺序、已校验 APK 导出、RAM 缓存、CENC 与接力协议。
+- **实机验收待完成**：小米电视连续自动连播超过 10 分钟不应被屏保时钟打断；手动暂停 5 分钟后应允许系统恢复屏保。该行为仍需在目标小米电视固件上确认。
+
 ## v0.1.75 — Android 6 安装器兼容与手动导出常驻
 
 - **API 23 安装器顺序**：通过 `installSchemeOrderForSdk()` 统一排序，Android 6 优先尝试 `file://`，再回退 `content://`，最后提交 PackageInstaller session；API 24+ 保持 `content://` 后接 session。保留 `shouldUseLegacyFileUriFallback()` 原签名。
