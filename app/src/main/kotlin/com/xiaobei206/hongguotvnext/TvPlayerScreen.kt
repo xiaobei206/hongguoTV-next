@@ -1,6 +1,10 @@
 package com.xiaobei206.hongguotvnext
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.view.LayoutInflater
+import android.view.WindowManager
 import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
@@ -244,6 +248,31 @@ internal fun TvPlayerScreen(
     DisposableEffect(diagnosticsVisible) {
         PlaybackDiagnostics.setRealtimeEnabled(diagnosticsVisible)
         onDispose { PlaybackDiagnostics.setRealtimeEnabled(false) }
+    }
+
+    // Keep the TV display awake while the player intends to play, including resolution and buffering.
+    // Releasing is delayed so short state gaps between automatically chained episodes do not trigger
+    // the TV's screensaver at an episode boundary.
+    val activelyPlaying = shouldKeepPlaybackScreenOn(player.away, player.playing)
+    var keepScreenOn by remember { mutableStateOf(activelyPlaying) }
+    LaunchedEffect(activelyPlaying) {
+        if (activelyPlaying) {
+            keepScreenOn = true
+        } else {
+            delay(2_000L)
+            keepScreenOn = false
+        }
+    }
+    DisposableEffect(context, keepScreenOn) {
+        val window = context.findActivity()?.window
+        if (keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     // The HUD's position ticker stops when it is hidden. Stats keeps its own isolated state.
@@ -633,6 +662,7 @@ internal fun TvPlayerScreen(
                                 AspectRatioFrameLayout.RESIZE_MODE_FILL
                             }
                             this.player = exo
+                            this.keepScreenOn = keepScreenOn
                             setKeepContentOnPlayerReset(true)
                             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
                             setShutterBackgroundColor(android.graphics.Color.BLACK)
@@ -642,6 +672,7 @@ internal fun TvPlayerScreen(
                     },
                     update = { view ->
                         if (view.player !== exo) view.player = exo
+                        if (view.keepScreenOn != keepScreenOn) view.keepScreenOn = keepScreenOn
                         val desiredResize = if (targetAspectRatio == null) {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT
                         } else {
@@ -650,6 +681,7 @@ internal fun TvPlayerScreen(
                         if (view.resizeMode != desiredResize) view.resizeMode = desiredResize
                     },
                     onRelease = { view ->
+                        view.keepScreenOn = false
                         view.player = null
                     },
                     modifier = if (targetAspectRatio == null) {
@@ -909,6 +941,15 @@ internal fun TvPlayerScreen(
         }
     }
 }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+internal fun shouldKeepPlaybackScreenOn(away: Boolean, playing: Boolean): Boolean =
+    !away && playing
 
 private fun Modifier.fitAspectRatio(targetRatio: Float): Modifier = layout { measurable, constraints ->
     val maxW = constraints.maxWidth
