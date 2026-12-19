@@ -192,7 +192,7 @@ class DiagnosticsImprovementTest {
         val selected = DebugCenter.keepRecentLogsBalancedByCategory(
             logs = listOf(oldPlayback, oldHandoff, newPlayback, newHandoff),
             categories = setOf(DebugCategory.PLAYBACK, DebugCategory.HANDOFF),
-            totalByteBudget = 100,
+            totalByteBudget = 120,
         )
         assertEquals(listOf(newPlayback, newHandoff), selected)
     }
