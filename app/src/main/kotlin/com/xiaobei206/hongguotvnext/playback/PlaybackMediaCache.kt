@@ -138,8 +138,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
     private var allocatedBytes = 0L
     private var cachedBytes = 0L
-    private var cachedEffectiveBudgetBytes = -1L
-    private var bytesSinceBudgetCheck = BUDGET_CHECK_STEP_BYTES
+    private var bytesSinceBudgetCheck = 0L
     private var lastPhysicalCheckAtMs = -1L
     private var cachedPhysicalAvailableBytes = Long.MAX_VALUE
     @Volatile private var config = PlaybackLabConfig()
@@ -153,8 +152,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         config = next.normalized()
         synchronized(memoryLock) {
             lastPhysicalCheckAtMs = -1L
-            cachedEffectiveBudgetBytes = effectiveMemoryBudgetLocked()
-            trimMemoryLocked(cachedEffectiveBudgetBytes)
+            trimMemoryLocked(effectiveMemoryBudgetLocked())
             bytesSinceBudgetCheck = 0L
         }
     }
@@ -218,14 +216,19 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     /** Stores original source bytes at exact offsets; returns bytes actually retained. */
     fun storeMemory(uri: String, position: Long, source: ByteArray, offset: Int, length: Int, priority: Int): Int {
         if (length <= 0 || position < 0) return 0
+        if (config.ramTargetLimitMiB <= 0) return 0
         var copied = 0
         synchronized(memoryLock) {
-            if (cachedEffectiveBudgetBytes < 0L || bytesSinceBudgetCheck >= BUDGET_CHECK_STEP_BYTES) {
-                cachedEffectiveBudgetBytes = effectiveMemoryBudgetLocked()
-                trimMemoryLocked(cachedEffectiveBudgetBytes)
-                bytesSinceBudgetCheck = 0L
+            var budget = -1L
+            fun ensureBudget(): Long {
+                if (budget < 0L) {
+                    budget = effectiveMemoryBudgetLocked()
+                    trimMemoryLocked(budget)
+                    bytesSinceBudgetCheck = 0L
+                }
+                return budget
             }
-            val budget = cachedEffectiveBudgetBytes
+            if (bytesSinceBudgetCheck >= BUDGET_CHECK_STEP_BYTES) ensureBudget()
             var at = position
             while (copied < length) {
                 val key = ChunkKey(uri, at / CHUNK_BYTES)
@@ -234,7 +237,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                     val next = maxOf(existing.priority, requested)
                     if (next != existing.priority) moveChunkPriorityLocked(key, existing, next)
                     else touchChunkLocked(key, existing)
-                } ?: getOrCreateChunkLocked(key, priority, budget) ?: break
+                } ?: getOrCreateChunkLocked(key, priority, ensureBudget()) ?: break
                 val inChunk = (at % CHUNK_BYTES).toInt()
                 val count = minOf(length - copied, CHUNK_BYTES - inChunk)
                 val wasSparse = chunk.sparseValid != null
@@ -394,8 +397,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     override fun onTrimMemory(level: Int) {
         synchronized(memoryLock) {
             lastPhysicalCheckAtMs = -1L
-            cachedEffectiveBudgetBytes = -1L
-            bytesSinceBudgetCheck = BUDGET_CHECK_STEP_BYTES
+            bytesSinceBudgetCheck = 0L
             val target = ramTrimTargetBytes(level, allocatedBytes) ?: return
             trimMemoryLocked(target)
         }
@@ -404,8 +406,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     override fun onLowMemory() {
         synchronized(memoryLock) {
             lastPhysicalCheckAtMs = -1L
-            cachedEffectiveBudgetBytes = -1L
-            bytesSinceBudgetCheck = BUDGET_CHECK_STEP_BYTES
+            bytesSinceBudgetCheck = 0L
             trimMemoryLocked(0L)
         }
     }
