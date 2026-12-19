@@ -205,7 +205,12 @@ class StreamSource(
                 }
                 good = i
                 val built = File(total, layout)
-                if (layoutGeneration.get() == startGeneration) file = built
+                if (layoutGeneration.get() == startGeneration) {
+                    file = built
+                    // releaseParsedLayout() is deliberately non-blocking. Recheck after publication
+                    // so a concurrent release cannot be overwritten by this completed prepare().
+                    if (layoutGeneration.get() != startGeneration) file = null
+                }
                 return built
             } catch (e: InterruptedIOException) {
                 throw e
