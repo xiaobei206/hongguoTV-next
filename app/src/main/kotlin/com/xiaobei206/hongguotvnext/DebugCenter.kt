@@ -340,15 +340,46 @@ object DebugCenter {
         val budget = (MAX_REPORT_BYTES -
             header.toByteArray(StandardCharsets.UTF_8).size -
             notice.toByteArray(StandardCharsets.UTF_8).size).coerceAtLeast(0)
-        val kept = ArrayDeque<String>()
-        var keptBytes = 0
-        for (line in logs.asReversed()) {
-            val lineBytes = (line + "\n").toByteArray(StandardCharsets.UTF_8).size
-            if (keptBytes + lineBytes > budget) break
-            kept.addFirst(line)
-            keptBytes += lineBytes
-        }
+        val kept = keepRecentLogsBalancedByCategory(logs, categories, budget)
         return header + notice + kept.joinToString(separator = "\n", postfix = "\n")
+    }
+
+
+    internal fun keepRecentLogsBalancedByCategory(
+        logs: List<String>,
+        categories: Set<DebugCategory>,
+        totalByteBudget: Int,
+    ): List<String> {
+        if (logs.isEmpty() || categories.isEmpty() || totalByteBudget <= 0) return emptyList()
+        val perCategoryBudget = totalByteBudget / categories.size
+        val selected = BooleanArray(logs.size)
+        var selectedBytes = 0
+
+        for (category in categories) {
+            var categoryBytes = 0
+            for (index in logs.indices.reversed()) {
+                val line = logs[index]
+                val encodedCategory = line.substringAfter(" [", "").substringBefore("] ")
+                if (encodedCategory != category.title) continue
+                val lineBytes = (line + "\n").toByteArray(StandardCharsets.UTF_8).size
+                if (categoryBytes + lineBytes > perCategoryBudget) break
+                selected[index] = true
+                categoryBytes += lineBytes
+                selectedBytes += lineBytes
+            }
+        }
+
+        // Use unused category budget without allowing a busy category to starve others.
+        if (selectedBytes < totalByteBudget) {
+            for (index in logs.indices.reversed()) {
+                if (selected[index]) continue
+                val lineBytes = (logs[index] + "\n").toByteArray(StandardCharsets.UTF_8).size
+                if (selectedBytes + lineBytes > totalByteBudget) continue
+                selected[index] = true
+                selectedBytes += lineBytes
+            }
+        }
+        return logs.indices.filter { selected[it] }.map { logs[it] }
     }
 
     private fun enqueue(category: DebugCategory, message: String, force: Boolean) {

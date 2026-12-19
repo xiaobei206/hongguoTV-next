@@ -182,4 +182,19 @@ class DiagnosticsImprovementTest {
         assertEquals(40, DebugVerbosity.COMPACT.exportLimitPerCategory)
         assertEquals(250, DebugVerbosity.DETAILED.exportLimitPerCategory)
     }
+
+    @Test
+    fun reportByteBudgetPreservesRecentLogsAcrossSelectedCategories() {
+        val oldPlayback = "2026-01-01 00:00:00.000 [播放] old-playback"
+        val oldHandoff = "2026-01-01 00:00:00.001 [局域网接力] old-handoff"
+        val newPlayback = "2026-01-01 00:00:00.002 [播放] new-playback"
+        val newHandoff = "2026-01-01 00:00:00.003 [局域网接力] new-handoff"
+        val selected = DebugCenter.keepRecentLogsBalancedByCategory(
+            logs = listOf(oldPlayback, oldHandoff, newPlayback, newHandoff),
+            categories = setOf(DebugCategory.PLAYBACK, DebugCategory.HANDOFF),
+            totalByteBudget = 100,
+        )
+        assertEquals(listOf(newPlayback, newHandoff), selected)
+    }
+
 }
