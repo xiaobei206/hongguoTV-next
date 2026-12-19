@@ -111,6 +111,7 @@ import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.Watch
 import com.xiaobei206.hongguotvnext.model.dayLabel
 import com.xiaobei206.hongguotvnext.model.todayKey
+import com.xiaobei206.hongguotvnext.playback.MediaCodecQueueingPolicy
 import com.xiaobei206.hongguotvnext.playback.VideoAspectMode
 import com.xiaobei206.hongguotvnext.playback.VideoSurfaceMode
 import com.xiaobei206.hongguotvnext.model.seasonLabel
@@ -231,6 +232,7 @@ class MainActivity : ComponentActivity() {
         videoAspectMode = VideoAspectMode.fromId(
             calibrationPreferences.getString("video_aspect_mode", VideoAspectMode.AUTO.id),
         )
+        syncVideoSurfaceKind()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = TvAccent,
@@ -503,6 +505,7 @@ class MainActivity : ComponentActivity() {
     private fun updateDisplayCalibration(next: DisplayCalibration) {
         val safe = next.normalized()
         displayCalibration = safe
+        syncVideoSurfaceKind()
         calibrationPreferences.edit()
             .putInt("interface_scale_percent", safe.interfaceScalePercent)
             .putInt("interface_left_expand_steps", safe.interfaceLeftExpandSteps)
@@ -519,7 +522,21 @@ class MainActivity : ComponentActivity() {
 
     private fun updateVideoSurfaceMode(next: VideoSurfaceMode) {
         videoSurfaceMode = next
+        syncVideoSurfaceKind()
         calibrationPreferences.edit().putString("video_surface_mode", next.id).apply()
+    }
+
+    private fun syncVideoSurfaceKind() {
+        val useSurfaceView = MediaCodecQueueingPolicy.shouldUseSurfaceView(
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            device = Build.DEVICE,
+            hardware = Build.HARDWARE,
+            apiLevel = Build.VERSION.SDK_INT,
+            videoCalibrationIsDefault = displayCalibration.isDefault(CalibrationTarget.VIDEO),
+            surfaceMode = videoSurfaceMode,
+        )
+        tvApp.video.surfaceKind = if (useSurfaceView) "surface_view" else "texture_view"
     }
 
     private fun updateVideoAspectMode(next: VideoAspectMode) {
@@ -886,7 +903,7 @@ private fun BrowseScreen(
                         Text(selectedTab.title, fontSize = 31.sp, fontWeight = FontWeight.Bold)
                         Text(
                             when (selectedTab) {
-                                TvTab.RECOMMEND -> "缓存优先展示 · 后台更新"
+                                TvTab.RECOMMEND -> "每次启动在线获取 · 仅存内存"
                                 TvTab.RANK -> "榜单独立加载与续页"
                                 TvTab.NEW -> "新剧按日期筛选"
                                 TvTab.SEARCH -> "输入片名后按确认键搜索"
