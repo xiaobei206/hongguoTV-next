@@ -5,6 +5,8 @@
 - **生命周期清理**：播放器视图销毁或离开播放器时清理常亮标记，避免退出后持续亮屏；新增播放意图策略单测。
 - 保留 v0.1.75 的 API 23 安装 URI 顺序、SHA-256 校验后的 APK 导出、RAM 缓存、CENC 与接力协议。小米电视连续播放与暂停后屏保行为仍待目标固件实机验收。
 
+- **发布门禁**：以 `release: prepare v0.1.76 final` 对应主干提交的 Android CI、正式签名证书与 SHA-256 校验、正式 Release 页面和下载资产全部通过为准。
+
 ### v0.1.75 已正式发布
 
 - API 23 安装器优先 `file:// → content:// → PackageInstaller session`，API 24+ 保持 `content:// → session`。
