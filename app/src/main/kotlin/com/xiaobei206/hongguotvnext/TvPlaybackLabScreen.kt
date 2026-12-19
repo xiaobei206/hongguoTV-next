@@ -109,7 +109,7 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
                 }
             }
         }
-        if (draft.transitionMode == EpisodeTransitionMode.QUEUE) {
+        if (draft.prewarmEnabled && draft.transitionMode == EpisodeTransitionMode.QUEUE) {
             LabSectionTitle("方案 A 提前量", "距片尾剩余的实际播放时间；倍速播放时自动换算")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(5, 10, 15, 20, 30).forEach { seconds ->
@@ -123,7 +123,22 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
                 }
             }
         }
-        LabSectionTitle("预热策略", "所有方案都会立即解析后续集播放链接和资源信息")
+        LabSectionTitle("后台预热", "默认开启；关闭后停止后台准备后续集资源和视频正文，当前集播放不受影响")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            LabChoiceCard(
+                if (draft.prewarmEnabled) "后台预热已开启" else "后台预热已关闭",
+                if (draft.prewarmEnabled) "点击关闭，停止后台准备后续集" else "点击开启，恢复后续集资源准备与 RAM 预取",
+                draft.prewarmEnabled,
+                Modifier.weight(1f),
+            ) {
+                draft = draft.copy(
+                    profileId = PlaybackLabPreset.CUSTOM.id,
+                    prewarmEnabled = !draft.prewarmEnabled,
+                )
+            }
+        }
+        if (draft.prewarmEnabled) {
+        LabSectionTitle("预热策略", "开启后解析后续集播放链接、文件大小和 CENC 布局，再按 RAM 预算预取正文")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             LabChoiceCard("立即预缓存正文", "资源准备完成后，按 RAM 预算开始缓存后续集正文",
                 draft.prefetchTimingId == "immediate" && draft.mediaPrefetchEnabled, Modifier.weight(1f)) {
@@ -149,6 +164,7 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
                     draft = draft.copy(profileId = PlaybackLabPreset.CUSTOM.id, resourceDepth = count)
                 }
             }
+        }
         }
         LabSectionTitle("RAM 缓存管理", "自动模式按应用堆与系统可用 RAM 动态收缩；手动上限不会在启动时一次性分配")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -180,7 +196,7 @@ internal fun TvPlaybackLabScreen(model: AppModel, onBack: () -> Unit) {
                 }
             }
         }
-        if (draft.prefetchTimingId == "near_end" && draft.mediaPrefetchEnabled) {
+        if (draft.prewarmEnabled && draft.prefetchTimingId == "near_end" && draft.mediaPrefetchEnabled) {
             LabSectionTitle("结束前预取时机", "默认提前 10 秒实际时间；2 倍速对应媒体时间剩余 20 秒，3 倍速对应 30 秒")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 listOf(5, 10, 15, 20).forEach { seconds ->

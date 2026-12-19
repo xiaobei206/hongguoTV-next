@@ -19,6 +19,7 @@ import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 private val transientMediaQueryParameters = setOf(
     "token", "access_token", "refresh_token", "signature", "sign", "sig",
@@ -87,7 +88,10 @@ class StreamRegistry(
             if (current != null && current.canReuseCanonical(canonicalSources, key)) {
                 current.updateSources(sources)
             } else {
-                if (current != null) mediaCache.releaseMemory(uri)
+                if (current != null) {
+                    current.releaseParsedLayout()
+                    mediaCache.releaseMemory(uri)
+                }
                 streams[uri] = StreamSource(
                     initialSources = sources.toList(),
                     canonicalSources = canonicalSources,
@@ -97,9 +101,9 @@ class StreamRegistry(
                     cacheKey = uri,
                 )
             }
-            while (streams.size > 12) {
+            while (streams.size > 5) {
                 val oldest = streams.keys.firstOrNull { it != uri } ?: break
-                streams.remove(oldest)
+                streams.remove(oldest)?.releaseParsedLayout()
                 mediaCache.releaseMemory(oldest)
             }
         }
@@ -110,7 +114,10 @@ class StreamRegistry(
     override fun shouldPrefetchMediaBody(): Boolean = mediaCache.shouldPrefetchMediaBody()
     override fun prefetchMedia(uri: String, maxBytes: Long, priority: Int): Long =
         get(uri)?.prefetchBody(maxBytes, priority) ?: 0L
-    override fun releaseMemory(uri: String) = mediaCache.releaseMemory(uri)
+    override fun releaseMemory(uri: String) {
+        synchronized(this) { streams[uri] }?.releaseParsedLayout()
+        mediaCache.releaseMemory(uri)
+    }
     override fun noteNetworkTrouble() = mediaCache.noteNetworkTrouble()
     override fun stats(): PlaybackLabStats = mediaCache.snapshot()
 
@@ -140,7 +147,8 @@ class StreamSource(
     @Volatile var sources: List<String> = initialSources.toList()
         private set
     @Volatile var good = 0
-    private var file: File? = null
+    @Volatile private var file: File? = null
+    private val layoutGeneration = AtomicInteger(0)
 
     @Synchronized
     fun canReuseCanonical(nextCanonical: List<String>, nextKey: ByteArray?): Boolean {
@@ -159,6 +167,12 @@ class StreamSource(
         good = good.coerceIn(0, sources.lastIndex)
     }
 
+    /** Drops the large parsed CENC layout without waiting for a background prepare() to finish. */
+    fun releaseParsedLayout() {
+        layoutGeneration.incrementAndGet()
+        file = null
+    }
+
     fun hasMemoryAt(position: Long): Boolean = mediaCache.hasMemoryAt(cacheKey, position)
     fun readMemory(position: Long, target: ByteArray, offset: Int, length: Int): Int =
         mediaCache.readMemory(cacheKey, position, target, offset, length)
@@ -170,6 +184,7 @@ class StreamSource(
     @Synchronized
     fun prepare(): File {
         file?.let { return it }
+        val startGeneration = layoutGeneration.get()
         var last = IOException("没有视频地址")
         val sourceList = sources
         for ((i, source) in sourceList.withIndex()) {
@@ -189,7 +204,14 @@ class StreamSource(
                     }
                 }
                 good = i
-                return File(total, layout).also { file = it }
+                val built = File(total, layout)
+                if (layoutGeneration.get() == startGeneration) {
+                    file = built
+                    // releaseParsedLayout() is deliberately non-blocking. Recheck after publication
+                    // so a concurrent release cannot be overwritten by this completed prepare().
+                    if (layoutGeneration.get() != startGeneration) file = null
+                }
+                return built
             } catch (e: InterruptedIOException) {
                 throw e
             } catch (e: IOException) {
@@ -283,7 +305,7 @@ private val contentRangeRegex = Regex("""(?i)bytes\s+\d+-\d+/(\d+)""")
 
 internal fun totalSize(headers: Map<String, List<String>>): Long? {
     val contentRange = headers.entries
-        .firstOrNull { entry -> entry.key?.equals("Content-Range", ignoreCase = true) == true }
+        .firstOrNull { entry -> entry.key.equals("Content-Range", ignoreCase = true) }
         ?.value?.firstOrNull()?.trim() ?: return null
     val match = contentRangeRegex.matchEntire(contentRange) ?: return null
     return match.groupValues[1].toLongOrNull()?.takeIf { it > 0L }
@@ -315,6 +337,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
     private var source = 0
     private var tries = 0 // downloads of this range that broke off
     private var bytesSinceRetry = 0L
+    private var lastActiveBand = -1L
     private var opened = false
 
     override fun open(dataSpec: DataSpec): Long {
@@ -338,6 +361,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
         source = clampStreamSourceIndex(s.good, s.sources.size) ?: throw IOException("没有可用的视频地址")
         tries = 0
         bytesSinceRetry = 0L
+        lastActiveBand = -1L
         if (position < end && !s.hasMemoryAt(position)) connect()
         opened = true
         transferStarted(dataSpec)
@@ -358,7 +382,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                 closeUpstream()
                 layout?.decrypt(buffer, offset, cached, readPosition)
                 position += cached
-                s.markActive(position)
+                markActiveIfBandChanged(s, position)
                 bytesTransferred(cached)
                 return cached
             }
@@ -384,15 +408,23 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
                     bytesSinceRetry = 0L
                 }
                 // Store the original bytes before in-place CENC decryption.
-                s.markActive(readPosition)
+                markActiveIfBandChanged(s, readPosition)
                 s.storeMemory(readPosition, buffer, offset, n, priority = PlaybackMediaCache.PRIORITY_ACTIVE_HOT)
                 layout?.decrypt(buffer, offset, n, readPosition)
                 position += n
-                s.markActive(position)
+                markActiveIfBandChanged(s, position)
                 stream?.good = source
                 bytesTransferred(n)
             }
             return n
+        }
+    }
+
+    private fun markActiveIfBandChanged(s: StreamSource, pos: Long) {
+        val band = pos / PlaybackMediaCache.HOT_WINDOW_BYTES
+        if (band != lastActiveBand) {
+            lastActiveBand = band
+            s.markActive(pos)
         }
     }
 
@@ -453,6 +485,7 @@ class CencDataSource(private val registry: StreamRegistry, private val http: Dat
             stream = null
             layout = null
             fileSize = null
+            lastActiveBand = -1L
         }
     }
 }

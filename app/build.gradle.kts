@@ -76,8 +76,8 @@ android {
         // API 23 keeps one installable build for Android 6.0-era TVs.
         minSdk = 23
         targetSdk = 36
-        versionCode = 74
-        versionName = "0.1.72"
+        versionCode = 75
+        versionName = "0.1.73"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

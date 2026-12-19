@@ -1,3 +1,14 @@
+### 2026-12-19 · v0.1.73 Xiaomi E55A 画幅、RAM 与 CENC 热路径候选
+
+- 版本目标：`0.1.73` / `versionCode 75`，保留 `minSdk 23`、Universal 三 ABI、默认 1080P、单 ExoPlayer 方案 A 与现有接力协议。
+- 默认 100% 视频画幅自动使用 SurfaceView；可持久化切换 TextureView，以及自动/9:16/16:9 比例。视频校准不为默认值时普通设备自动退回 TextureView；目标 Huawei NYHS-360A 保留定向例外。
+- 封面和首页缓存改为纯 RAM，启动时后台清理旧 `covers/` 与 `home.json*`；播放历史的三秒心跳只标脏，暂停/切集/退出时持久化。收藏、会话和设置仍保留同步文件写入。
+- CENC 使用每线程 8 KiB scratch 按块原地解密；RAM chunk 以连续区间 O(1) 表示常规读取，出现空洞才升级 BitSet；StreamRegistry 限制最近 5 个流并对旧布局释放增加代次检查。
+- 播放实验室露出 `prewarmEnabled` 总开关且默认开启；关闭后刷新调度会取消后台资源解析和正文预取。
+- 验收需在 Xiaomi MiTV4-ANSM0 / xmen Android 6.0.1 实机查看竖屏画幅、掉帧、RAM hit/prefetched 与 2 小时历史写盘；Huawei NYHS-360A/TCL 机型的硬解、TextureView 兼容及切集需另行实测。
+
+---
+
 ### 2026-12-19 · v0.1.72 诊断中心与双向接力修复候选
 
 - 版本目标：0.1.72 / versionCode 74，最终 marker 为 release: prepare v0.1.72 final。

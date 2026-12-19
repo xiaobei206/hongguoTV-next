@@ -55,7 +55,7 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
     override var status = TimeControl.PAUSED
         private set
     @Volatile private var loadStartedAtMs = 0L
-    private val surfaceKind = if (MediaCodecQueueingPolicy.shouldUseSurfaceView(
+    @Volatile var surfaceKind: String = if (MediaCodecQueueingPolicy.shouldUseSurfaceView(
         manufacturer = Build.MANUFACTURER,
         model = Build.MODEL,
         device = Build.DEVICE,
@@ -165,6 +165,10 @@ class ExoVideo(context: Context, registry: StreamRegistry, http: DataSource.Fact
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    playbackDebugLog {
+                        "VIDEO_SIZE output=${videoSize.width}x${videoSize.height} " +
+                            "par=${videoSize.pixelWidthHeightRatio} aspect=$aspect surface=$surfaceKind"
+                    }
                     listener?.aspectChanged(aspect)
                 }
             }

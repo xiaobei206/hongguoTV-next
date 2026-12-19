@@ -44,9 +44,11 @@ internal fun ramTrimTargetBytes(level: Int, allocatedBytes: Long): Long? = when 
 class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     companion object {
         private const val MIB = 1024L * 1024L
-        private const val CHUNK_BYTES = 256 * 1024
-        private const val CHUNK_OVERHEAD_BYTES = CHUNK_BYTES / 8
-        private const val HOT_WINDOW_BYTES = 4L * MIB
+        internal const val CHUNK_BYTES = 256 * 1024
+        private const val BASE_CHUNK_OVERHEAD_BYTES = 4 * 1024
+        private const val BITSET_OVERHEAD_BYTES = CHUNK_BYTES / 8
+        private const val BUDGET_CHECK_STEP_BYTES = 1L * MIB
+        internal const val HOT_WINDOW_BYTES = 4L * MIB
         private const val PHYSICAL_MEM_REFRESH_MS = 1_500L
         private const val MAX_CONTENT_LENGTH_ENTRIES = 32
         const val PRIORITY_ACTIVE_HOT = 10
@@ -59,12 +61,68 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
 
     private data class ChunkKey(val uri: String, val index: Long)
-    private class RamChunk(priority: Int) {
+    internal class RamChunk(priority: Int) {
         val bytes = ByteArray(CHUNK_BYTES)
-        val valid = BitSet(CHUNK_BYTES)
+        var contiguousStart = -1
+        var contiguousEnd = 0
+        var sparseValid: BitSet? = null
         var priority: Int = priority
         var validBytes = 0
-        val allocatedBytes: Long = (CHUNK_BYTES + CHUNK_OVERHEAD_BYTES).toLong()
+        var allocatedBytes: Long = (CHUNK_BYTES + BASE_CHUNK_OVERHEAD_BYTES).toLong()
+
+        fun isValidAt(offset: Int): Boolean {
+            val bits = sparseValid
+            return if (bits != null) bits.get(offset)
+            else contiguousStart >= 0 && offset >= contiguousStart && offset < contiguousEnd
+        }
+
+        fun contiguousAvailableFrom(offset: Int): Int {
+            val bits = sparseValid
+            if (bits != null) {
+                if (!bits.get(offset)) return 0
+                return bits.nextClearBit(offset) - offset
+            }
+            if (contiguousStart < 0 || offset < contiguousStart || offset >= contiguousEnd) return 0
+            return contiguousEnd - offset
+        }
+
+        /** Marks [from, to) valid and returns the number of newly valid bytes. */
+        fun markValid(from: Int, to: Int): Int {
+            require(from >= 0 && to >= from && to <= CHUNK_BYTES)
+            if (from == to) return 0
+            val bits = sparseValid
+            if (bits != null) {
+                val previous = countSetBitsInRange(bits, from, to)
+                bits.set(from, to)
+                val added = (to - from) - previous
+                validBytes += added
+                return added
+            }
+            if (contiguousStart < 0) {
+                contiguousStart = from
+                contiguousEnd = to
+                val added = to - from
+                validBytes += added
+                return added
+            }
+            if (from <= contiguousEnd && to >= contiguousStart) {
+                val newStart = minOf(contiguousStart, from)
+                val newEnd = maxOf(contiguousEnd, to)
+                val added = (newEnd - newStart) - (contiguousEnd - contiguousStart)
+                contiguousStart = newStart
+                contiguousEnd = newEnd
+                validBytes += added
+                return added
+            }
+            val promoted = BitSet(CHUNK_BYTES)
+            promoted.set(contiguousStart, contiguousEnd)
+            val previous = countSetBitsInRange(promoted, from, to)
+            promoted.set(from, to)
+            sparseValid = promoted
+            val added = (to - from) - previous
+            validBytes += added
+            return added
+        }
     }
 
     private val appContext = context.applicationContext
@@ -80,6 +138,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     }
     private var allocatedBytes = 0L
     private var cachedBytes = 0L
+    private var cachedEffectiveBudgetBytes = -1L
+    private var bytesSinceBudgetCheck = BUDGET_CHECK_STEP_BYTES
     private var lastPhysicalCheckAtMs = -1L
     private var cachedPhysicalAvailableBytes = Long.MAX_VALUE
     @Volatile private var config = PlaybackLabConfig()
@@ -93,7 +153,9 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         config = next.normalized()
         synchronized(memoryLock) {
             lastPhysicalCheckAtMs = -1L
-            trimMemoryLocked(effectiveMemoryBudgetLocked())
+            cachedEffectiveBudgetBytes = effectiveMemoryBudgetLocked()
+            trimMemoryLocked(cachedEffectiveBudgetBytes)
+            bytesSinceBudgetCheck = 0L
         }
     }
 
@@ -108,7 +170,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val key = ChunkKey(uri, position / CHUNK_BYTES)
         val chunk = chunks[key] ?: return@synchronized false
         touchChunkLocked(key, chunk)
-        chunk.valid.get((position % CHUNK_BYTES).toInt())
+        chunk.isValidAt((position % CHUNK_BYTES).toInt())
     }
 
     fun contiguousCachedBytes(uri: String, position: Long, maxBytes: Long): Long {
@@ -121,8 +183,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 val chunk = chunks[key] ?: break
                 touchChunkLocked(key, chunk)
                 val chunkOffset = (at % CHUNK_BYTES).toInt()
-                val nextGap = chunk.valid.nextClearBit(chunkOffset)
-                val count = minOf(maxBytes - copied, (nextGap - chunkOffset).toLong())
+                val available = chunk.contiguousAvailableFrom(chunkOffset)
+                val count = minOf(maxBytes - copied, available.toLong())
                 if (count <= 0L) break
                 copied += count
                 at += count
@@ -141,8 +203,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
                 val chunk = chunks[key] ?: break
                 touchChunkLocked(key, chunk)
                 val chunkOffset = (at % CHUNK_BYTES).toInt()
-                val nextGap = chunk.valid.nextClearBit(chunkOffset)
-                val count = minOf((length - copied).toLong(), (nextGap - chunkOffset).toLong()).toInt()
+                val available = chunk.contiguousAvailableFrom(chunkOffset)
+                val count = minOf(length - copied, available)
                 if (count <= 0) break
                 System.arraycopy(chunk.bytes, chunkOffset, target, offset + copied, count)
                 copied += count
@@ -158,24 +220,35 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         if (length <= 0 || position < 0) return 0
         var copied = 0
         synchronized(memoryLock) {
-            val budget = effectiveMemoryBudgetLocked()
-            trimMemoryLocked(budget)
+            if (cachedEffectiveBudgetBytes < 0L || bytesSinceBudgetCheck >= BUDGET_CHECK_STEP_BYTES) {
+                cachedEffectiveBudgetBytes = effectiveMemoryBudgetLocked()
+                trimMemoryLocked(cachedEffectiveBudgetBytes)
+                bytesSinceBudgetCheck = 0L
+            }
+            val budget = cachedEffectiveBudgetBytes
             var at = position
             while (copied < length) {
                 val key = ChunkKey(uri, at / CHUNK_BYTES)
-                val chunk = getOrCreateChunkLocked(key, priority, budget) ?: break
+                val chunk = chunks[key]?.also { existing ->
+                    val requested = priority.coerceIn(1, 10)
+                    val next = maxOf(existing.priority, requested)
+                    if (next != existing.priority) moveChunkPriorityLocked(key, existing, next)
+                    else touchChunkLocked(key, existing)
+                } ?: getOrCreateChunkLocked(key, priority, budget) ?: break
                 val inChunk = (at % CHUNK_BYTES).toInt()
                 val count = minOf(length - copied, CHUNK_BYTES - inChunk)
-                val previousValid = countSetBitsInRange(chunk.valid, inChunk, inChunk + count)
+                val wasSparse = chunk.sparseValid != null
                 System.arraycopy(source, offset + copied, chunk.bytes, inChunk, count)
-                chunk.valid.set(inChunk, inChunk + count)
-                val added = count - previousValid
-                chunk.validBytes += added
+                val added = chunk.markValid(inChunk, inChunk + count)
+                if (!wasSparse && chunk.sparseValid != null) {
+                    chunk.allocatedBytes += BITSET_OVERHEAD_BYTES.toLong()
+                    allocatedBytes += BITSET_OVERHEAD_BYTES.toLong()
+                }
                 cachedBytes += added.toLong()
-                touchChunkLocked(key, chunk)
                 copied += count
                 at += count
             }
+            bytesSinceBudgetCheck += copied.toLong()
         }
         return copied
     }
@@ -188,7 +261,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
             else touchChunkLocked(key, existing)
             return existing
         }
-        val allocation = (CHUNK_BYTES + CHUNK_OVERHEAD_BYTES).toLong()
+        val allocation = (CHUNK_BYTES + BASE_CHUNK_OVERHEAD_BYTES).toLong()
         if (allocation > budget) return null
         while (allocatedBytes + allocation > budget) {
             val minimumPriority = (1..10).firstOrNull { priorityBuckets[it].isNotEmpty() } ?: return null
@@ -269,7 +342,7 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
         val usedHeap = (runtime.totalMemory() - runtime.freeMemory()).coerceAtLeast(0L)
         val cacheHeap = allocatedBytes.coerceAtMost(usedHeap)
         val otherHeap = (usedHeap - cacheHeap).coerceAtLeast(0L)
-        val heapReserve = maxOf(64L * MIB, maxHeap / 4L)
+        val heapReserve = maxOf(32L * MIB, maxHeap / 4L)
         val heapAvailable = (maxHeap - otherHeap - heapReserve).coerceAtLeast(0L)
         // Binder IPC to ActivityManager is throttled; heap calculations remain per-call.
         val now = SystemClock.elapsedRealtime()
@@ -321,6 +394,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     override fun onTrimMemory(level: Int) {
         synchronized(memoryLock) {
             lastPhysicalCheckAtMs = -1L
+            cachedEffectiveBudgetBytes = -1L
+            bytesSinceBudgetCheck = BUDGET_CHECK_STEP_BYTES
             val target = ramTrimTargetBytes(level, allocatedBytes) ?: return
             trimMemoryLocked(target)
         }
@@ -329,6 +404,8 @@ class PlaybackMediaCache(context: Context) : ComponentCallbacks2 {
     override fun onLowMemory() {
         synchronized(memoryLock) {
             lastPhysicalCheckAtMs = -1L
+            cachedEffectiveBudgetBytes = -1L
+            bytesSinceBudgetCheck = BUDGET_CHECK_STEP_BYTES
             trimMemoryLocked(0L)
         }
     }

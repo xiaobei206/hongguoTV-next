@@ -28,6 +28,7 @@ class JSONFile<T : Any>(
     val file: File,
     private val encode: (T) -> String,
     private val decode: (String) -> T,
+    private val syncToDisk: Boolean = true,
 ) {
     private val writer = sharedStoreWriter
     private val pending = AtomicReference<T?>(null)
@@ -73,7 +74,7 @@ class JSONFile<T : Any>(
             val text = encode(x)
             FileOutputStream(tmp).use { out ->
                 out.write(text.toByteArray(Charsets.UTF_8))
-                out.fd.sync()
+                if (syncToDisk) out.fd.sync()
             }
             if (!tmp.renameTo(file)) {
                 val hadOriginal = file.exists()
@@ -103,10 +104,12 @@ class JSONStore<T>(
     file: File,
     encode: (T) -> JSONObject,
     decode: (JSONObject) -> T?,
+    syncToDisk: Boolean = true,
 ) {
     private val json = JSONFile<List<T>>(
         file,
         encode = { list -> JSONArray().apply { for (x in list) put(encode(x)) }.toString() },
+        syncToDisk = syncToDisk,
         decode = { text ->
             val a = JSONArray(text)
             (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(decode) }
@@ -192,26 +195,45 @@ class History(dir: File) {
         const val MAX = 200
     }
 
-    private val store = JSONStore(File(dir, "history.json"), Watch::toJson, Watch::fromJson)
+    private val store = JSONStore(
+        File(dir, "history.json"),
+        Watch::toJson,
+        Watch::fromJson,
+        syncToDisk = false,
+    )
     var list by mutableStateOf(store.load())
         private set
+    private var dirty = false
 
     fun get(id: String): Watch? = list.firstOrNull { it.seriesID == id }
 
-    /** Moves w to the front. The episodes watched before stay watched, with w's own added. */
-    fun record(w: Watch) {
+    /** Updates the UI immediately; frequent playback heartbeats can defer disk persistence. */
+    fun record(w: Watch, persist: Boolean = true) {
         var next = w.copy(updated = Instant.now())
         val old = get(w.seriesID)
         if (old != null && old.watched.isNotEmpty()) {
             next = next.copy(watched = (old.watched + next.watched).toSortedSet().toList())
         }
         list = listOf(next) + list.asSequence().filter { it.seriesID != w.seriesID }.take(MAX - 1)
+        if (persist) {
+            dirty = false
+            store.save(list)
+        } else {
+            dirty = true
+        }
+    }
+
+    /** Flushes the latest in-memory history snapshot if progress was deferred. */
+    fun persistNow() {
+        if (!dirty) return
+        dirty = false
         store.save(list)
     }
 
     fun remove(id: String) {
         if (get(id) == null) return
         list = list.filter { it.seriesID != id }
+        dirty = false
         store.save(list)
     }
 

@@ -469,6 +469,30 @@ class CencTest {
             Layout.open(malformed.size.toLong(), sample.key, fetch)
         }
     }
+    @Test
+    fun reusableScratchDecryptsAcrossEightKiBBoundariesAndOddChunks() {
+        for (info in Info.entries) {
+            val sample = TestFile(info, count = 18)
+            val layout = Layout.open(sample.file.size.toLong(), sample.key, sample.fetch)
+            val whole = sample.file.copyOf()
+            layout.decrypt(whole, 0)
+            assertArrayEquals("$info whole-file decrypt", sample.clear, whole)
+
+            val rng = SplitMix(0x173L)
+            repeat(4) { round ->
+                val piecewise = sample.file.copyOf()
+                var offset = 0
+                while (offset < piecewise.size) {
+                    val randomCount = 1 + (rng.next() % 9001u).toInt()
+                    val requested = if (round == 0 && offset == 0) 8193 else randomCount
+                    val count = minOf(requested, piecewise.size - offset)
+                    layout.decrypt(piecewise, offset, count, offset.toLong())
+                    offset += count
+                }
+                assertArrayEquals("$info round $round", sample.clear, piecewise)
+            }
+        }
+    }
 }
 
 private fun cat(parts: List<ByteArray>): ByteArray {
@@ -529,4 +553,5 @@ private fun encrypt(plain: ByteArray, iv: ByteArray, subs: List<Pair<Int, Int>>,
         at += len
     }
     return out
+
 }
