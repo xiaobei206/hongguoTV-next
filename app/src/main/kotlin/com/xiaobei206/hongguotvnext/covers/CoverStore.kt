@@ -17,9 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.InputStream
-import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -82,20 +80,15 @@ internal fun coverCandidateUrls(raw: String): List<String> {
 }
 
 /**
- * CoverStore downloads posters once, keeps them on disk as scaled JPEG,
- * and shares concurrent requests for the same CDN resource.
+ * CoverStore downloads and decodes posters into a bounded in-memory LRU cache.
+ * It deliberately performs no image re-encoding or disk writes.
  */
-class CoverStore(private val dir: File) {
+class CoverStore {
     companion object {
         /** The longest side covers are kept at, in pixels. */
         const val MAX_PIXELS = 600
         private const val MAX_DOWNLOAD_BYTES = 16 * 1024 * 1024
-        private const val MAX_DISK_BYTES = 100L * 1024L * 1024L
-        private const val PRUNE_DISK_TARGET_BYTES = 80L * 1024L * 1024L
-        private const val PRUNE_EVERY_SAVES = 30
     }
-
-    private val savesSincePrune = java.util.concurrent.atomic.AtomicInteger(0)
 
     private val memory = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 8L).coerceIn(16L shl 20, 64L shl 20).toInt(),
@@ -112,10 +105,6 @@ class CoverStore(private val dir: File) {
     private var successfulLoads = 0
     private var failedLoads = 0
     @Volatile private var lastFailure = "尚未发生封面加载失败"
-
-    init {
-        dir.mkdirs()
-    }
 
     /** A compact, query-free status line for the in-app diagnostic report. */
     fun diagnosticSummary(): String = synchronized(diagnosticsLock) {
@@ -164,7 +153,7 @@ class CoverStore(private val dir: File) {
         return memory.get(key(first))
     }
 
-    /** The cover at `raw`, from memory, the disk or the CDN. Call it on the main thread. */
+    /** The cover at `raw`, from memory or the CDN. Call it on the main thread. */
     suspend fun image(raw: String): Bitmap? {
         val candidates = coverCandidateUrls(raw)
         val first = candidates.firstOrNull() ?: return null
@@ -174,7 +163,7 @@ class CoverStore(private val dir: File) {
         // This method is called on Main. Publish the Deferred before registering completion:
         // invokeOnCompletion may run immediately for an already-completed task.
         val task = loading[k] ?: scope.async(io) {
-            load(k, candidates)?.also { bitmap ->
+            load(candidates)?.also { bitmap ->
                 memory.put(k, bitmap)
                 recordSuccess()
             }
@@ -189,18 +178,6 @@ class CoverStore(private val dir: File) {
         return task.await()
     }
 
-    /** The cached JPEG, if the disk has it. Uses the same normalized key as the image loader. */
-    fun jpeg(raw: String): ByteArray? {
-        val first = coverCandidateUrls(raw).firstOrNull() ?: return null
-        val cached = file(key(first))
-        if (!cached.isFile) return null
-        if (cached.length() > MAX_DOWNLOAD_BYTES) {
-            cached.delete()
-            return null
-        }
-        return runCatching { cached.readBytes() }.getOrNull()
-    }
-
     /** Names a cover by host + path, ignoring volatile signed query parameters. */
     private fun key(raw: String): String {
         val u = runCatching { Uri.parse(raw.trim()) }.getOrNull()
@@ -209,34 +186,15 @@ class CoverStore(private val dir: File) {
             .joinToString("") { "%02x".format(it) }
     }
 
-    private fun file(k: String) = File(dir, "$k.jpg")
-
-    private fun load(k: String, candidates: List<String>): Bitmap? {
-        val path = file(k)
-        if (path.exists()) {
-            if (path.length() > MAX_DOWNLOAD_BYTES) {
-                path.delete()
-                recordFailure("已删除超限的本地封面缓存")
-            } else {
-                val options = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-                    BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-                } else null
-                BitmapFactory.decodeFile(path.path, options)?.let { return it }
-                // A partial/old cache file must not block a fresh download.
-                path.delete()
-                recordFailure("已删除无法解码的本地封面缓存")
-            }
-        }
-
+    private fun load(candidates: List<String>): Bitmap? {
         for (candidate in candidates) {
             val bytes = download(candidate) ?: continue
-            val img = decode(bytes)
-            if (img == null) {
+            val image = decode(bytes)
+            if (image == null) {
                 recordFailure("图片格式无法解码：${safeHost(candidate)}，${bytes.size} bytes")
                 continue
             }
-            save(img, path)
-            return img
+            return image
         }
         return null
     }
@@ -340,47 +298,6 @@ class CoverStore(private val dir: File) {
             null
         } finally {
             connection.disconnect()
-        }
-    }
-
-    private fun save(img: Bitmap, path: File) {
-        val tmp = File(path.parentFile, "${path.name}.${java.util.UUID.randomUUID()}.tmp")
-        try {
-            val compressed = FileOutputStream(tmp).use { out ->
-                val ok = img.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                out.flush()
-                out.fd.sync()
-                ok
-            }
-            if (!compressed) throw IOException("封面 JPEG 压缩失败")
-            if (!tmp.renameTo(path)) {
-                // Some Android filesystems do not replace an existing target.
-                path.delete()
-                if (!tmp.renameTo(path)) throw IOException("封面缓存文件替换失败")
-            }
-            if (savesSincePrune.incrementAndGet() >= PRUNE_EVERY_SAVES) {
-                savesSincePrune.set(0)
-                pruneDiskCache()
-            }
-        } catch (e: Exception) {
-            tmp.delete()
-            recordFailure("封面缓存保存失败：${e.javaClass.simpleName}")
-        }
-    }
-
-    private fun pruneDiskCache() {
-        val now = System.currentTimeMillis()
-        dir.listFiles { f ->
-            f.isFile && f.extension.equals("tmp", ignoreCase = true) &&
-                now - f.lastModified() > 10 * 60_000L
-        }.orEmpty().forEach { it.delete() }
-        val files = dir.listFiles { f -> f.isFile && f.extension.equals("jpg", ignoreCase = true) }.orEmpty()
-        var total = files.sumOf { it.length() }
-        if (total <= MAX_DISK_BYTES) return
-        for (file in files.sortedBy { it.lastModified() }) {
-            if (total <= PRUNE_DISK_TARGET_BYTES) break
-            val length = file.length()
-            if (file.delete()) total -= length
         }
     }
 

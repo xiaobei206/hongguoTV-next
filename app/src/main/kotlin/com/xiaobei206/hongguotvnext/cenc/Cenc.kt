@@ -38,14 +38,30 @@ class Layout private constructor(
     /** Whether the file had any encrypted samples. */
     val isProtected: Boolean get() = samples.isNotEmpty()
 
-    // Ciphers are not safe to share between threads, and the player reads
-    // from several.
-    private val cipher = object : ThreadLocal<Cipher>() {
-        override fun initialValue(): Cipher =
-            Cipher.getInstance("AES/ECB/NoPadding").apply { init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES")) }
-    }
-
     companion object {
+        private const val XOR_CHUNK_BLOCKS = 512
+        private const val XOR_CHUNK_BYTES = XOR_CHUNK_BLOCKS * 16
+
+        private class DecryptScratch {
+            val counters = ByteArray(XOR_CHUNK_BYTES)
+            val keystream = ByteArray(XOR_CHUNK_BYTES)
+            val cipher: Cipher = Cipher.getInstance("AES/ECB/NoPadding")
+            private var initializedKey: ByteArray? = null
+
+            fun cipherFor(key: ByteArray): Cipher {
+                val current = initializedKey
+                if (current == null || !current.contentEquals(key)) {
+                    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"))
+                    initializedKey = key.copyOf()
+                }
+                return cipher
+            }
+        }
+
+        private val scratch = object : ThreadLocal<DecryptScratch>() {
+            override fun initialValue(): DecryptScratch = DecryptScratch()
+        }
+
         /**
          * Reads the moov box of a file of `total` bytes through `fetch` and
          * returns its layout for the content key.
@@ -155,18 +171,30 @@ class Layout private constructor(
      */
     private fun xor(dst: ByteArray, dstOff: Int, count: Int, iv: IV, at: Long) {
         if (count <= 0) return
-        val firstBlock = at / 16
-        val skip = (at % 16).toInt()
-        val blocks = (skip + count + 15) / 16
-        // The counter blocks, all at once, and their encryption in one call.
-        val counters = ByteArray(blocks * 16)
-        for (k in 0 until blocks) {
-            putBE64(counters, k * 16, iv.high)
-            putBE64(counters, k * 16 + 8, iv.low + firstBlock + k) // wraps as UInt64 does
-        }
-        val stream = cipher.get()!!.doFinal(counters)
-        for (k in 0 until count) {
-            dst[dstOff + k] = (dst[dstOff + k].toInt() xor stream[skip + k].toInt()).toByte()
+        val reusable = scratch.get()!!
+        val aes = reusable.cipherFor(key)
+        val counters = reusable.counters
+        val keystream = reusable.keystream
+        var curDst = dstOff
+        var curAt = at
+        var remaining = count
+        while (remaining > 0) {
+            val firstBlock = curAt / 16L
+            val skip = (curAt % 16L).toInt()
+            val take = minOf(remaining, XOR_CHUNK_BYTES - skip)
+            val blocks = (skip + take + 15) / 16
+            val blockBytes = blocks * 16
+            for (k in 0 until blocks) {
+                putBE64(counters, k * 16, iv.high)
+                putBE64(counters, k * 16 + 8, iv.low + firstBlock + k)
+            }
+            aes.doFinal(counters, 0, blockBytes, keystream, 0)
+            for (k in 0 until take) {
+                dst[curDst + k] = (dst[curDst + k].toInt() xor keystream[skip + k].toInt()).toByte()
+            }
+            curDst += take
+            curAt += take
+            remaining -= take
         }
     }
 }

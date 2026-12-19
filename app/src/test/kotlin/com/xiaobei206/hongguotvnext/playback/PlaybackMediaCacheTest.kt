@@ -49,4 +49,25 @@ class PlaybackMediaCacheTest {
         assertTrue(thirdEpisode > PlaybackMediaCache.PRIORITY_HEADER)
         assertTrue(PlaybackMediaCache.PRIORITY_HEADER > PlaybackMediaCache.PRIORITY_ACTIVE_COLD)
     }
+    @Test
+    fun ramChunkTracksContiguousRangeAndPromotesToBitSetOnGap() {
+        val chunk = PlaybackMediaCache.RamChunk(priority = 6)
+        assertEquals(100, chunk.markValid(100, 200))
+        assertEquals(50, chunk.markValid(150, 250))
+        assertNull(chunk.sparseValid)
+        assertEquals(150, chunk.validBytes)
+        assertEquals(150, chunk.contiguousAvailableFrom(100))
+        assertTrue(chunk.isValidAt(249))
+        assertTrue(!chunk.isValidAt(250))
+
+        assertEquals(30, chunk.markValid(50, 80))
+        assertTrue(chunk.sparseValid != null)
+        assertEquals(180, chunk.validBytes)
+        assertEquals(30, chunk.contiguousAvailableFrom(50))
+        assertEquals(0, chunk.contiguousAvailableFrom(80))
+        assertEquals(150, chunk.contiguousAvailableFrom(100))
+        assertTrue(chunk.isValidAt(50))
+        assertTrue(!chunk.isValidAt(90))
+    }
+
 }

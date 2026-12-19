@@ -128,24 +128,24 @@ class CatalogTest {
         assertEquals(2, f.cards.size)
     }
 
-    /** Cached recommendations show at once, and the first fresh page goes before them, so the grid never shrinks. */
+    /** The recommendation feed is refreshed into RAM and never writes a home.json cache. */
     @Test
-    fun freshPageJoinsCache() = runTest {
+    fun homeFeedStaysInMemoryWithoutWritingHomeJson() = runTest {
         val catalog = FakeCatalog()
         val model = testModel(backgroundScope, catalog)
-        model.writeHomeCache(listOf(Card("old1", "旧一"), Card("x", "旧版 X")))
         catalog.discoverPages[""] = Page(
-            items = listOf(SeriesSummary(id = "x", title = "X", episodeCount = 30), SeriesSummary(id = "new", title = "新")),
+            items = listOf(
+                SeriesSummary(id = "x", title = "X", episodeCount = 30),
+                SeriesSummary(id = "new", title = "新"),
+            ),
             cursor = "c1",
             hasMore = true,
         )
-        val again = testModel(backgroundScope, catalog, cache = model.cacheDir)
-        assertEquals(listOf("old1", "x"), again.home.cards.map { it.id })
-        assertTrue(again.home.stale)
-        again.home.loadMore()
+        model.home.loadMore()
         runCurrent()
-        assertEquals(listOf("x", "new", "old1"), again.home.cards.map { it.id })
-        assertEquals("30 集", again.home.cards[0].sub)
+        assertEquals(listOf("x", "new"), model.home.cards.map { it.id })
+        assertEquals("30 集", model.home.cards[0].sub)
+        assertFalse(File(model.cacheDir, "home.json").exists())
     }
 
     /** The recommendations skip server pages that bring nothing. */

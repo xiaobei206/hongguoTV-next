@@ -111,6 +111,8 @@ import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.Watch
 import com.xiaobei206.hongguotvnext.model.dayLabel
 import com.xiaobei206.hongguotvnext.model.todayKey
+import com.xiaobei206.hongguotvnext.playback.VideoAspectMode
+import com.xiaobei206.hongguotvnext.playback.VideoSurfaceMode
 import com.xiaobei206.hongguotvnext.model.seasonLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
@@ -203,6 +205,8 @@ class MainActivity : ComponentActivity() {
     private var disabledAbortedHandoffToken: Long? = null
     private var handoffStopRecorded = false
     private var displayCalibration by mutableStateOf(DisplayCalibration())
+    private var videoSurfaceMode by mutableStateOf(VideoSurfaceMode.AUTO)
+    private var videoAspectMode by mutableStateOf(VideoAspectMode.AUTO)
     private val calibrationPreferences get() = getSharedPreferences("display_calibration", Context.MODE_PRIVATE)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -221,6 +225,12 @@ class MainActivity : ComponentActivity() {
             videoTopExpandSteps = calibrationPreferences.getInt("video_top_expand_steps", 0),
             videoBottomExpandSteps = calibrationPreferences.getInt("video_bottom_expand_steps", 0),
         ).normalized()
+        videoSurfaceMode = VideoSurfaceMode.fromId(
+            calibrationPreferences.getString("video_surface_mode", VideoSurfaceMode.AUTO.id),
+        )
+        videoAspectMode = VideoAspectMode.fromId(
+            calibrationPreferences.getString("video_aspect_mode", VideoAspectMode.AUTO.id),
+        )
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(
                 primary = TvAccent,
@@ -316,6 +326,10 @@ class MainActivity : ComponentActivity() {
                             exo = tvApp.video.exo,
                             onBack = { goBack(model) },
                             calibration = displayCalibration,
+                            videoSurfaceMode = videoSurfaceMode,
+                            videoAspectMode = videoAspectMode,
+                            onVideoAspectModeChange = ::updateVideoAspectMode,
+                            onSurfaceKindChanged = { tvApp.video.surfaceKind = it },
                             selfDeviceId = tvApp.handoffServer?.deviceId,
                             selfServiceName = tvApp.handoffServer?.advertisedServiceName,
                             selfDisplayName = tvApp.handoffServer?.displayName,
@@ -339,6 +353,10 @@ class MainActivity : ComponentActivity() {
                         onHandoffEnabledChange = ::updateHandoffEnabled,
                         calibration = displayCalibration,
                         onCalibrationChange = ::updateDisplayCalibration,
+                        videoSurfaceMode = videoSurfaceMode,
+                        onVideoSurfaceModeChange = ::updateVideoSurfaceMode,
+                        videoAspectMode = videoAspectMode,
+                        onVideoAspectModeChange = ::updateVideoAspectMode,
                         onOpenInterfaceCalibration = { screen = TvScreen.CALIBRATE_INTERFACE },
                         onOpenVideoCalibration = { screen = TvScreen.CALIBRATE_VIDEO },
                         onOpenPlaybackLab = { screen = TvScreen.PLAYBACK_LAB },
@@ -458,6 +476,7 @@ class MainActivity : ComponentActivity() {
         }
         tvApp.model?.let { model ->
             model.player.leaveApp()
+            model.history.persistNow()
             model.saveSession(model.session())
             model.flush(timeoutMs = 250L)
         }
@@ -496,6 +515,16 @@ class MainActivity : ComponentActivity() {
             .putInt("video_top_expand_steps", safe.videoTopExpandSteps)
             .putInt("video_bottom_expand_steps", safe.videoBottomExpandSteps)
             .apply()
+    }
+
+    private fun updateVideoSurfaceMode(next: VideoSurfaceMode) {
+        videoSurfaceMode = next
+        calibrationPreferences.edit().putString("video_surface_mode", next.id).apply()
+    }
+
+    private fun updateVideoAspectMode(next: VideoAspectMode) {
+        videoAspectMode = next
+        calibrationPreferences.edit().putString("video_aspect_mode", next.id).apply()
     }
 
     private fun handleHandoffRequest(
@@ -1749,6 +1778,10 @@ private fun SettingsScreen(
     onHandoffEnabledChange: (Boolean) -> Unit,
     calibration: DisplayCalibration,
     onCalibrationChange: (DisplayCalibration) -> Unit,
+    videoSurfaceMode: VideoSurfaceMode,
+    onVideoSurfaceModeChange: (VideoSurfaceMode) -> Unit,
+    videoAspectMode: VideoAspectMode,
+    onVideoAspectModeChange: (VideoAspectMode) -> Unit,
     onOpenInterfaceCalibration: () -> Unit,
     onOpenVideoCalibration: () -> Unit,
     onOpenPlaybackLab: () -> Unit,
@@ -2130,6 +2163,19 @@ private fun SettingsScreen(
             title = "视频画面尺寸与边界",
             description = "只调整视频画面；播放控制和诊断浮层不跟着变形",
             onClick = onOpenVideoCalibration
+        )
+        SettingsActionRow(
+            title = "视频渲染表面：${videoSurfaceMode.title}",
+            description = "默认 100% 画面走 SurfaceView 硬件直出，降低老电视 GPU/CPU 负担；若个别固件黑屏或闪烁可切强制 TextureView",
+            onClick = {
+                val next = if (videoSurfaceMode == VideoSurfaceMode.AUTO) VideoSurfaceMode.FORCE_TEXTURE else VideoSurfaceMode.AUTO
+                onVideoSurfaceModeChange(next)
+            },
+        )
+        SettingsActionRow(
+            title = "默认画面比例：${videoAspectMode.buttonLabel}",
+            description = "自动按片源比例显示；若老电视把竖屏拉宽成方块，可锁定 9:16；也可在播放控制栏快速切换",
+            onClick = { onVideoAspectModeChange(videoAspectMode.next()) },
         )
 
         SettingsActionRow(

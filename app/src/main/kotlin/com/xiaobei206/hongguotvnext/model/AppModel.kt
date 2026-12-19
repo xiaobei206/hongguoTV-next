@@ -19,7 +19,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import java.io.File
 import java.util.LinkedHashMap
 
@@ -79,27 +78,8 @@ class AppModel(
     /** The episode the last launch left the player on, until the launch's first window reopens it. */
     private var lastPlayer by mutableStateOf(lastSession.player)
 
-    // Must be initialized before init reads the cached recommendations.
-    private val homeCache = JSONFile<List<Card>>(
-        File(cacheDir, "home.json"),
-        encode = { cards ->
-            JSONArray().apply { cards.take(48).forEach { put(it.toJson()) } }.toString()
-        },
-        decode = { text ->
-            val array = JSONArray(text)
-            (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(Card::fromJson) }
-        },
-    )
-
     init {
-        // Last launch's recommendations show at once; fresh ones join them.
-        val cached = loadHomeCache()
-        if (cached.isNotEmpty()) {
-            home.add(FeedPage(cached, more = true))
-            home.stale = true
-        }
-        home.onPage = { saveHomeCache(home.cards) }
-
+        // Home recommendations stay purely in RAM; each cold launch loads fresh cards.
         val s = lastSession
         rankContent = s.rankContent
         rankBoard = s.rankBoard
@@ -305,22 +285,6 @@ class AppModel(
             .onSuccess { hot = it }
             .onFailure { if (hot == null) hotError = it }
         hotLoading = false
-    }
-
-    // MARK: - The home cache
-
-    /** The first page of recommendations, so the next launch shows them at once. */
-    internal val homeCacheFile: File get() = File(cacheDir, "home.json")
-
-    internal fun loadHomeCache(): List<Card> = homeCache.load().orEmpty()
-
-    internal fun writeHomeCache(cards: List<Card>) {
-        homeCache.save(cards.take(48))
-        homeCache.flush()
-    }
-
-    private fun saveHomeCache(cards: List<Card>) {
-        homeCache.save(cards.take(48))
     }
 
     // MARK: - Series

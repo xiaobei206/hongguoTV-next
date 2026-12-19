@@ -294,6 +294,10 @@ class Player internal constructor(
      * `paused`, it shows the episode there without playing it.
      */
     fun play(seriesID: String, n: Int, start: Double = 0.0, paused: Boolean = false) {
+        if (episodeID.isNotEmpty() && (seriesID != this.seriesID || n != number)) {
+            progress(persist = true)
+            app.history.persistNow()
+        }
         clearQueuedNext()
         foregroundTargetEpisodeId = runCatching { app.seriesEntry(seriesID).episode(n)?.id }.getOrNull()
         prefetchJob?.cancel()

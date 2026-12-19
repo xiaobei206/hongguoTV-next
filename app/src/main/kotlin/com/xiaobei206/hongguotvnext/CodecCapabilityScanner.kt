@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
 import com.xiaobei206.hongguotvnext.playback.MediaCodecQueueingPolicy
+import com.xiaobei206.hongguotvnext.playback.VideoSurfaceMode
 import java.util.Locale
 
 /**
@@ -26,15 +27,28 @@ object CodecCapabilityScanner {
             hardware = Build.HARDWARE,
             apiLevel = Build.VERSION.SDK_INT,
         )
+        val prefs = context.getSharedPreferences("display_calibration", Context.MODE_PRIVATE)
+        val surfaceMode = VideoSurfaceMode.fromId(
+            prefs.getString("video_surface_mode", VideoSurfaceMode.AUTO.id),
+        )
+        val calibrationDefault = DisplayCalibration(
+            videoScalePercent = prefs.getInt("video_scale_percent", 100),
+            videoLeftExpandSteps = prefs.getInt("video_left_expand_steps", 0),
+            videoRightExpandSteps = prefs.getInt("video_right_expand_steps", 0),
+            videoTopExpandSteps = prefs.getInt("video_top_expand_steps", 0),
+            videoBottomExpandSteps = prefs.getInt("video_bottom_expand_steps", 0),
+        ).isDefault(CalibrationTarget.VIDEO)
         val useSurfaceView = MediaCodecQueueingPolicy.shouldUseSurfaceView(
             manufacturer = Build.MANUFACTURER,
             model = Build.MODEL,
             device = Build.DEVICE,
             hardware = Build.HARDWARE,
             apiLevel = Build.VERSION.SDK_INT,
+            videoCalibrationIsDefault = calibrationDefault,
+            surfaceMode = surfaceMode,
         )
         appendLine("media_codec_queueing=${if (forceSynchronousQueueing) "forced_synchronous" else "platform_default"}")
-        appendLine("player_surface=${if (useSurfaceView) "surface_view" else "texture_view"}")
+        appendLine("player_surface=${if (useSurfaceView) "surface_view" else "texture_view"} (mode=${surfaceMode.id})")
 
         appendLine("soc_manufacturer=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER else "API<31"}")
         appendLine("soc_model=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "API<31"}")

@@ -16,7 +16,9 @@ import com.xiaobei206.hongguotvnext.playback.StreamRegistry
 import dev.openhongguo.ClientOptions
 import dev.openhongguo.OpenhongguoClient
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 import java.io.File
 
 @androidx.media3.common.util.UnstableApi
@@ -62,8 +64,14 @@ class TvApplication : Application() {
         val mediaCache = PlaybackMediaCache(this)
         val streams = StreamRegistry(http, mediaCache)
         video = ExoVideo(this, streams, http)
-        covers = CoverStore(File(cacheDir, "covers"))
+        covers = CoverStore()
         appScope = MainScope()
+        appScope.launch(Dispatchers.IO) {
+            runCatching { File(cacheDir, "covers").deleteRecursively() }
+            listOf("home.json", "home.json.tmp", "home.json.bak").forEach { name ->
+                runCatching { File(cacheDir, name).delete() }
+            }
+        }
 
         try {
             val client = OpenhongguoClient.create(
@@ -97,7 +105,6 @@ class TvApplication : Application() {
                 danmakuSupported = false,
             ).also {
                 streams.configure(it.playbackLab.config)
-                it.artwork = covers::jpeg
             }
             handoffServer = TvHandoffServer(this).also { it.start() }
         } catch (e: Exception) {

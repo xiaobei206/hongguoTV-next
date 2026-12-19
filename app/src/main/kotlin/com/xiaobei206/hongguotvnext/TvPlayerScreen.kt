@@ -66,10 +66,13 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.xiaobei206.hongguotvnext.model.AppModel
 import com.xiaobei206.hongguotvnext.cast.TvDevice
@@ -84,6 +87,8 @@ import com.xiaobei206.hongguotvnext.model.PlayerState
 import com.xiaobei206.hongguotvnext.model.TimeControl
 import com.xiaobei206.hongguotvnext.playback.PlaybackDiagnostics
 import com.xiaobei206.hongguotvnext.playback.MediaCodecQueueingPolicy
+import com.xiaobei206.hongguotvnext.playback.VideoAspectMode
+import com.xiaobei206.hongguotvnext.playback.VideoSurfaceMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -108,6 +113,10 @@ internal fun TvPlayerScreen(
     exo: ExoPlayer,
     onBack: () -> Unit,
     calibration: DisplayCalibration,
+    videoSurfaceMode: VideoSurfaceMode = VideoSurfaceMode.AUTO,
+    videoAspectMode: VideoAspectMode = VideoAspectMode.AUTO,
+    onVideoAspectModeChange: (VideoAspectMode) -> Unit = {},
+    onSurfaceKindChanged: (String) -> Unit = {},
     selfDeviceId: String? = null,
     selfServiceName: String? = null,
     selfDisplayName: String? = null,
@@ -574,58 +583,83 @@ internal fun TvPlayerScreen(
                 }
             }
     ) {
-        AndroidView(
-            factory = { viewContext ->
-                val useSurfaceView = MediaCodecQueueingPolicy.shouldUseSurfaceView(
-                    manufacturer = Build.MANUFACTURER,
-                    model = Build.MODEL,
-                    device = Build.DEVICE,
-                    hardware = Build.HARDWARE,
-                    apiLevel = Build.VERSION.SDK_INT,
-                )
-                val playerViewLayout = if (useSurfaceView) {
-                    R.layout.tv_player_view_surface
+        val useSurfaceView = MediaCodecQueueingPolicy.shouldUseSurfaceView(
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            device = Build.DEVICE,
+            hardware = Build.HARDWARE,
+            apiLevel = Build.VERSION.SDK_INT,
+            videoCalibrationIsDefault = calibration.isDefault(CalibrationTarget.VIDEO),
+            surfaceMode = videoSurfaceMode,
+        )
+        LaunchedEffect(useSurfaceView) {
+            onSurfaceKindChanged(if (useSurfaceView) "surface_view" else "texture_view")
+        }
+        val videoViewportModifier = if (calibration.isDefault(CalibrationTarget.VIDEO)) {
+            Modifier.fillMaxSize()
+        } else {
+            Modifier.fillMaxSize().graphicsLayer {
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                if (size.width <= 0f || size.height <= 0f) {
+                    scaleX = 1f
+                    scaleY = 1f
+                    translationX = 0f
+                    translationY = 0f
                 } else {
-                    R.layout.tv_player_view_texture
-                }
-                (LayoutInflater.from(viewContext)
-                    .inflate(playerViewLayout, null, false) as PlayerView).apply {
-                    useController = false
-                    this.player = exo
-                    setKeepContentOnPlayerReset(true)
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                }
-            },
-            update = { view ->
-                if (view.player !== exo) view.player = exo
-            },
-            onRelease = { view ->
-                view.player = null
-            },
-            // Avoid an unnecessary AndroidView layer in the exact default geometry.
-            modifier = if (calibration.isDefault(CalibrationTarget.VIDEO)) {
-                Modifier.fillMaxSize()
-            } else {
-                Modifier.fillMaxSize().graphicsLayer {
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
-                    if (size.width <= 0f || size.height <= 0f) {
-                        scaleX = 1f
-                        scaleY = 1f
-                        translationX = 0f
-                        translationY = 0f
-                    } else {
-                        val bounds = calibration.bounds(CalibrationTarget.VIDEO, size.width, size.height)
-                        scaleX = (bounds.right - bounds.left) / size.width
-                        scaleY = (bounds.bottom - bounds.top) / size.height
-                        translationX = bounds.left
-                        translationY = bounds.top
-                    }
+                    val bounds = calibration.bounds(CalibrationTarget.VIDEO, size.width, size.height)
+                    scaleX = (bounds.right - bounds.left) / size.width
+                    scaleY = (bounds.bottom - bounds.top) / size.height
+                    translationX = bounds.left
+                    translationY = bounds.top
                 }
             }
-        )
+        }
+        val targetAspectRatio = videoAspectMode.targetRatio
+        Box(videoViewportModifier, contentAlignment = Alignment.Center) {
+            androidx.compose.runtime.key(useSurfaceView) {
+                AndroidView(
+                    factory = { viewContext ->
+                        val playerViewLayout = if (useSurfaceView) {
+                            R.layout.tv_player_view_surface
+                        } else {
+                            R.layout.tv_player_view_texture
+                        }
+                        (LayoutInflater.from(viewContext)
+                            .inflate(playerViewLayout, null, false) as PlayerView).apply {
+                            useController = false
+                            resizeMode = if (targetAspectRatio == null) {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            } else {
+                                AspectRatioFrameLayout.RESIZE_MODE_FILL
+                            }
+                            this.player = exo
+                            setKeepContentOnPlayerReset(true)
+                            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                            setShutterBackgroundColor(android.graphics.Color.BLACK)
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== exo) view.player = exo
+                        val desiredResize = if (targetAspectRatio == null) {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        } else {
+                            AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        }
+                        if (view.resizeMode != desiredResize) view.resizeMode = desiredResize
+                    },
+                    onRelease = { view ->
+                        view.player = null
+                    },
+                    modifier = if (targetAspectRatio == null) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier.fitAspectRatio(targetAspectRatio)
+                    },
+                )
+            }
+        }
 
         // Keep the video surface full-screen. Only the playback controls,
         // diagnostic panel, and status overlays use the interface calibration.
@@ -823,12 +857,26 @@ internal fun TvPlayerScreen(
                                 onFocused = { renewControlsTimeout() },
                                 onClick = {
                                     val qualities = player.qualities
-                                    val current = qualities.indexOf(player.quality).coerceAtLeast(-1)
-                                    player.chooseQuality(qualities[(current + 1) % qualities.size])
+                                    if (qualities.size <= 1) {
+                                        showSeekHint(if (player.quality > 0) "本集仅有 ${player.quality}P" else "本集仅有一个清晰度")
+                                    } else {
+                                        val current = qualities.indexOf(player.quality).coerceAtLeast(-1)
+                                        player.chooseQuality(qualities[(current + 1) % qualities.size])
+                                    }
                                     renewControlsTimeout()
                                 }
                             )
                         }
+                        PlayerControlButton(
+                            label = videoAspectMode.buttonLabel,
+                            onFocused = { renewControlsTimeout() },
+                            onClick = {
+                                val next = videoAspectMode.next()
+                                onVideoAspectModeChange(next)
+                                showSeekHint(next.buttonLabel)
+                                renewControlsTimeout()
+                            }
+                        )
                         PlayerControlButton(
                             label = if (diagnosticsVisible) "关闭诊断" else "播放诊断",
                             onFocused = { renewControlsTimeout() },
@@ -860,6 +908,27 @@ internal fun TvPlayerScreen(
         }
         }
     }
+}
+
+private fun Modifier.fitAspectRatio(targetRatio: Float): Modifier = layout { measurable, constraints ->
+    val maxW = constraints.maxWidth
+    val maxH = constraints.maxHeight
+    if (maxW <= 0 || maxH <= 0 || !targetRatio.isFinite() || targetRatio <= 0f) {
+        val placeable = measurable.measure(constraints)
+        return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+    val containerRatio = maxW.toFloat() / maxH.toFloat()
+    val width: Int
+    val height: Int
+    if (containerRatio > targetRatio) {
+        height = maxH
+        width = (maxH * targetRatio).toInt().coerceIn(1, maxW)
+    } else {
+        width = maxW
+        height = (maxW / targetRatio).toInt().coerceIn(1, maxH)
+    }
+    val placeable = measurable.measure(Constraints.fixed(width, height))
+    layout(width, height) { placeable.place(0, 0) }
 }
 
 @Composable
